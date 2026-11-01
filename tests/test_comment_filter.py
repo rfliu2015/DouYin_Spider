@@ -25,7 +25,17 @@ def test_pure_mention_is_dropped():
 def test_pure_emoji_is_dropped():
     assert noise_reason(_c("[赞][赞][赞]")) == "纯表情"
     assert noise_reason(_c("", sticker={"id": 1})) == "纯表情"
-    assert noise_reason(_c("", image_list=[{"origin_url": {}}])) == "纯表情"
+
+
+def test_pure_image_is_kept():
+    # 纯图片（text 空 + image_list 非空）有信息量，不按纯表情丢弃
+    assert noise_reason(_c("", image_list=[{"origin_url": {}}])) is None
+    # 图片优先于纯@：带提及但有图，仍保留
+    extras = [{"start": 0, "end": 3, "user_id": "1", "type": 0}]
+    assert noise_reason(_c("@某人", extras,
+                           image_list=[{"origin_url": {}}])) is None
+    # 空 image_list 不算有图，仍按纯表情丢
+    assert noise_reason(_c("", image_list=[])) == "纯表情"
 
 
 def test_short_text_is_dropped_by_length():

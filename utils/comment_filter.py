@@ -13,12 +13,14 @@
 有效字数 = 原文去掉「@提及」和「表情符号」后剩下的非空白字符数。
 
   - 纯 @ 别人        → 有效 0 字 → 丢弃
-  - 纯表情包 / 纯图片 → 有效 0 字 → 丢弃
+  - 纯表情包          → 有效 0 字 → 丢弃
+  - 纯图片（有 image_list、无文字）→ 有信息量 → **保留**
   - 「@某某 加油」    → 有效 2 字 → 丢弃（<= 6）
   - 「@某某 这个视频拍得真好」→ 有效 9 字 → 保留
 
 三类合成一条规则：有效字数 <= MAX_SHORT_CHARS 即丢弃。二级回复套用同一规则
 （按需求方选择：回复也过滤，只省存储不省请求——回复是按父评论翻页取的）。
+纯图片评论不受字数规则约束，单独保留（见 noise_reason）。
 
 怎么识别
 --------
@@ -103,6 +105,15 @@ def effective_len(text, extras=None):
     return len(_WS.sub("", effective_text(text, extras)))
 
 
+def _has_image(comment):
+    """这条评论是否带图片。
+
+    纯图片评论的形态是 text 为空 + image_list 非空（实测 73 条样本）。
+    这类内容有信息量，不能按「纯表情」丢掉，所以单独识别后保留。
+    """
+    return bool(comment.get("image_list"))
+
+
 def noise_reason(comment, max_short=None):
     """值得保留返回 None，否则返回丢弃原因（用于日志统计）。"""
     if max_short is None:
@@ -113,6 +124,9 @@ def noise_reason(comment, max_short=None):
     eff = effective_text(text, extras)
     n = len(_WS.sub("", eff))
     if n == 0:
+        # 纯图片优先于「纯表情」：没有文字但有图，是有内容的评论
+        if _has_image(comment):
+            return None
         has_mention = any(e.get("type") == 0 for e in extras) or "@" in text
         return "纯@" if has_mention else "纯表情"
     if max_short is not None and n <= max_short:
