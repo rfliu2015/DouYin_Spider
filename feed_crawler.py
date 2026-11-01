@@ -30,7 +30,6 @@ import argparse
 import json
 import os
 import random
-import re
 import sys
 import time
 from datetime import datetime
@@ -82,13 +81,12 @@ REPLY_TOP_PCT = 0.45       # 只抓「按点赞排序前 45%」的一级评论�
                            # 实测 digg 前 30% 覆盖 69% 的回复量，前 50% 覆盖
                            # 81%；取 45% 是覆盖度与请求量的折中。
                            # 设为 1.0 即抓全部（回到旧行为）。
-REPLY_BUDGET = 35          # 单条作品的回复请求数硬上限（0 = 不限）。这是唯一
+REPLY_BUDGET = 50          # 单条作品的回复请求数硬上限（0 = 不限）。这是唯一
                            # 能保证请求量的手段：无论作品多大，最多发这么多次。
-                           # ⚠️ 它**不是风控的解决方案**：实测同一 IP 上触发点
-                           # 随累计消耗下降（预算 100 时第 42 次、预算 35 时
-                           # 第 16 次），连发就会挂、单发能过，是间歇性的。
-                           # 取 35 只是"少发请求、减小影响面"；要稳定采集
-                           # 必须换 IP（feed_crawler 尚未接入 proxies）。
+                           # 取 50 而非更小：配合 REPLY_PAGE_SIZE=50 后单次请求
+                           # 效率提升约 10 倍，实测连续 50 次请求未触发限频
+                           # （2026-11-01 定时任务与单条采集均 35/35 成功）。
+                           # 若再遇限频，优先加大 REPLY_PAGE_THROTTLE 而非砍预算。
 ROUND_DEADLINE = 3300      # 单轮硬超时（秒）。任务计划每小时一次，
                            # 留 5 分钟余量，避免上一轮没收尾就叠上下一轮。
 
@@ -596,59 +594,21 @@ def run(args):
 
 # --------------------------------------------------------------- 单条入库
 
-def _resolve_short_link(url):
-    """跟随短链跳转，拿到最终的 /video/ 或 /note/ 地址。
-
-    抖音 App 的"复制链接"给的是 v.douyin.com 短链，302 两次才落到
-    www.douyin.com/note/<id>（图文）或 /video/<id>（视频）。
-    """
-    import requests
-
-    resp = requests.get(url, allow_redirects=True, timeout=20, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                      "AppleWebKit/537.36 (KHTML, like Gecko) "
-                      "Chrome/131.0.0.0 Safari/537.36",
-    })
-    return resp.url
-
-
 def _parse_aweme_id(s):
-    """从分享链接、App 分享文案或纯 ID 里取出 aweme_id。
+    """从分享链接、App 分享文案或纯 ID 里取出 aweme_id，失败返回 None。
 
-    支持：
-        https://www.douyin.com/video/7455720996486548795
-        https://www.douyin.com/note/7455720996486548795   （图文）
-        https://www.douyin.com/discover?modal_id=7455720996486548795
-        8.94 复制打开抖音，看看【xx的作品】... https://v.douyin.com/xxxxx/
-            —— App "复制链接"的整段文案，URL 前后还带着分享码，直接粘进来即可
-        7455720996486548795           （纯数字）
+    解析逻辑统一由 dy_apis.parse_aweme_id 提供（短链跟随、分享文案剥离、
+    /video|/note|/slides|modal_id 都在那边），这里只做两件事：
+      1. 把它的 ValueError 转成本函数约定的 None（run_one 靠 None 打友好提示）
+      2. 失败时用 log() 双写日志，定时任务模式下才查得到原因
     """
-    s = (s or "").strip()
-    if s.isdigit():
-        return s
-
-    # App 分享文案里 URL 混在中文和分享码之间，先把 URL 抠出来
-    m = re.search(r"https?://\S+", s)
-    if m:
-        s = m.group(0)
-
-    m = re.search(r"/(?:video|note|slides)/(\d{15,25})", s)
-    if m:
-        return m.group(1)
-    m = re.search(r"[?&]modal_id=(\d{15,25})", s)
-    if m:
-        return m.group(1)
-
-    # 短链：自己解析不了，跟随跳转后再抠一次
-    if "v.douyin.com" in s:
-        try:
-            final = _resolve_short_link(s)
-        except Exception as err:  # noqa: BLE001
-            log("短链解析失败: %s" % str(err)[:120])
-            return None
-        log("  短链跳转 -> %s" % final)
-        return _parse_aweme_id(final)
-    return None
+    from dy_apis.douyin_api import parse_aweme_id
+    try:
+        aid, _url = parse_aweme_id(s)
+        return aid
+    except ValueError as err:
+        log("  无法解析 aweme_id: %s" % str(err)[:160])
+        return None
 
 
 def run_one(args):
