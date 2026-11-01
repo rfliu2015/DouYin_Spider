@@ -37,6 +37,7 @@ from datetime import datetime
 # 必须先导入 douyin_api，规避 builder.auth 的循环导入（见 docs/主题/T01 §5）
 import dy_apis.douyin_api as douyin_api
 from dy_apis.douyin_api import DouyinAPI
+from utils.comment_filter import filter_comments, filter_tree, format_stats
 from utils.common_util import load_env
 from utils.feed_store import FeedStore
 from utils.topic_classifier import ClassifierError, TopicClassifier
@@ -87,6 +88,10 @@ REPLY_BUDGET = 50          # 单条作品的回复请求数硬上限（0 = 不�
                            # 效率提升约 10 倍，实测连续 50 次请求未触发限频
                            # （2026-11-01 定时任务与单条采集均 35/35 成功）。
                            # 若再遇限频，优先加大 REPLY_PAGE_THROTTLE 而非砍预算。
+# 评论噪音过滤（见 utils/comment_filter.py）：纯 @、纯表情、有效字数 <= 6 的
+# 评论不落盘、也不补抓它底下的回复。有效字数 = 去掉 @提及与表情后的字数，
+# 所以「@某某 加油」也算 2 字被滤掉。改这里要同步 .env / CLI 说明。
+COMMENT_MIN_CHARS = 6      # 有效字数 <= 这个值即丢弃；0 表示只滤纯@/纯表情
 ROUND_DEADLINE = 3300      # 单轮硬超时（秒）。任务计划每小时一次，
                            # 留 5 分钟余量，避免上一轮没收尾就叠上下一轮。
 
@@ -329,7 +334,8 @@ def _select_reply_targets(comments, top_pct=None, budget=None):
     return picked, note
 
 
-def _fill_replies(auth, comments, aid, top_pct=None, budget=None):
+def _fill_replies(auth, comments, aid, top_pct=None, budget=None,
+                  min_chars=None):
     """给一级评论补抓二级回复，写回 reply_comment。
 
     comment/list/ 返回的 reply_comment 只是**预览**（实测某条 total=59 却只带
@@ -338,7 +344,11 @@ def _fill_replies(auth, comments, aid, top_pct=None, budget=None):
     整批中断。这里逐条抓、失败只跳过该条，并留出间隔避免 error_code=7。
 
     不是所有评论都抓：先按 _select_reply_targets() 筛选（点赞前 N% + 请求
-    预算），没被选中的评论保留接口自带的预览回复。
+    预算），没被选中的评论保留接口自带的预览回复。被噪音过滤掉的一级评论
+    不会进 comments，自然也不会被选中。
+
+    抓回来的回复同样过噪音过滤（min_chars）：只省存储不省请求——回复是按
+    父评论翻页取的，翻页时还不知道内容。
 
     连续失败即中止：被风控时接口返回空响应（HTTP 200），若继续逐条打点，
     既拿不到数据又把账号往封禁推。实测 2026-10-31 一条 261 评论的作品，
@@ -355,13 +365,16 @@ def _fill_replies(auth, comments, aid, top_pct=None, budget=None):
         return True
     log("  %s 补抓二级回复：%s（实际请求 %d 次）" % (aid, note, len(todo)))
     got = 0
+    dropped = 0
     streak = 0          # 连续失败次数
     aborted = False
     for i, c in enumerate(todo):
         try:
             reps = _fetch_all_inner_comments(auth, c, REPLY_LIMIT)
-            c["reply_comment"] = reps
-            got += len(reps)
+            kept, n_drop, _reasons = filter_comments(reps, min_chars)
+            dropped += n_drop
+            c["reply_comment"] = kept
+            got += len(kept)
             if streak:
                 log("    cid=%s 已恢复（此前连续失败 %d 次）"
                     % (c.get("cid"), streak))
@@ -379,17 +392,21 @@ def _fill_replies(auth, comments, aid, top_pct=None, budget=None):
                 break
         if i + 1 < len(todo):
             time.sleep(_reply_delay(streak))
-    log("  %s 二级回复 %d 条（%d/%d 条评论成功）%s"
+    log("  %s 二级回复 %d 条（%d/%d 条评论成功）%s%s"
         % (aid, got, len([c for c in todo if len(c.get("reply_comment") or [])]),
-           len(todo), "，已中止" if aborted else ""))
+           len(todo), "，已中止" if aborted else "",
+           "，噪音过滤丢弃 %d 条" % dropped if dropped else ""))
     return not aborted
 
 
-def download_one(auth, aw, store, round_id, reply_top_pct=None, reply_budget=None):
+def download_one(auth, aw, store, round_id, reply_top_pct=None, reply_budget=None,
+                 min_chars=None):
     """下载视频 + 抓评论。返回 (ok, comment_count)。"""
     from utils.data_util import download_work, handle_work_info
 
     aid = aw.get("aweme_id")
+    if min_chars is None:
+        min_chars = COMMENT_MIN_CHARS
 
     # 推荐流返回的 play_addr 主机是 v11-web-prime，实测直链一律 403
     # （content-length: 0，Lego Server 直接拒绝）。同样的请求头去打
@@ -447,7 +464,12 @@ def download_one(auth, aw, store, round_id, reply_top_pct=None, reply_budget=Non
         # 必须先去重再截断：翻页重叠时若先截断，重复项会白占 COMMENT_LIMIT
         # 的名额，实际拿到的唯一评论数远小于上限
         comments = _dedup_by_cid(comments)[:COMMENT_LIMIT]
-        if not _fill_replies(auth, comments, aid, reply_top_pct, reply_budget):
+        # 噪音过滤要在补抓回复**之前**：纯@/纯表情/短评论不给它抓回复，
+        # 省下的都是风控额度（见 COMMENT_MIN_CHARS）
+        comments, fstats = filter_tree(comments, min_chars)
+        log("  %s 评论过滤：%s" % (aid, format_stats(fstats)))
+        if not _fill_replies(auth, comments, aid, reply_top_pct, reply_budget,
+                             min_chars):
             # 回复被风控中止：保留已抓到的部分，但仍落盘，不要连一级评论一起丢
             log("  %s 回复抓取不完整（可能已限频），保存已获取部分" % aid)
         n_comment = store.save_comments(aid, comments)
@@ -576,7 +598,8 @@ def run(args):
             log("  [%s %.2f] %s" % (topic, conf, aid))
             ok, n = download_one(auth, aw, store, round_id,
                 reply_top_pct=args.reply_top_pct,
-                reply_budget=args.reply_budget)
+                reply_budget=args.reply_budget,
+                min_chars=args.min_chars)
             counts["downloaded"] += 1 if ok else 0
             counts["comments"] += n
             time.sleep(2)
@@ -672,7 +695,8 @@ def run_one(args):
 
         ok, n = download_one(auth, aw, store, round_id,
             reply_top_pct=args.reply_top_pct,
-            reply_budget=args.reply_budget)
+            reply_budget=args.reply_budget,
+            min_chars=args.min_chars)
         store.finish_round(round_id, fetched=1,
                            classified=1 if classifier.has_signal(aw) else 0,
                            hit=1 if topics else 0,
@@ -721,6 +745,11 @@ def main(argv=None):
                     default=int(os.getenv("REPLY_BUDGET") or REPLY_BUDGET),
                     help="单条作品回复请求数硬上限，默认 %d；0 表示不限"
                          % REPLY_BUDGET)
+    ap.add_argument("--min-chars", type=int,
+                    default=int(os.getenv("COMMENT_MIN_CHARS") or COMMENT_MIN_CHARS),
+                    help="有效字数（去掉@提及与表情后）不超过该值的评论不抓、"
+                         "也不抓它底下的回复，默认 %d；0 表示只滤纯@/纯表情"
+                         % COMMENT_MIN_CHARS)
     args = ap.parse_args(argv)
 
     if args.stats:
