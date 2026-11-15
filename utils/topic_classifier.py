@@ -8,9 +8,11 @@
   漏召：钢琴曲没有"艺术"字样、荣格心理学没有"读书"字样；
   硬失效：约 10% 的作品 desc 为空且取不到作者信息。
 
-服务商：优先火山方舟 Ark（ARK_*），无 ARK_API_KEY 时回退 LongCat（LONGCAT_*）。
+服务商：优先 LongCat（LONGCAT_*），无 LONGCAT_API_KEY 时回退火山方舟 Ark（ARK_*）。
 实测（LongCat-2.5-Preview，8 条真实样本）：
   明显正确 6/8，边缘可争议 2/8，明显错误 0/8。
+2026-11-06 起主力切回 LongCat：该 key 实测恢复可用（HTTP 200，端到端判定
+成功）。Ark 保留兜底——历史上 LongCat 曾连续 402 配额耗尽，靠 Ark 顶上。
 
 当前内置 5 个主题：AI技术 / 艺术 / 读书 / 人际关系 / 心理学。
 可用 datas/feed/themes.json 覆盖（见 feed_crawler.py 的 run()）。
@@ -22,7 +24,7 @@
 3. 强制 JSON 输出，temperature=0 保证可复现。
 4. 该模型是**推理模型**，响应里有 reasoning_content，只读 content。
 5. 失败不降级：Key 缺失直接抛错，判定失败由调用方决定跳过本轮。
-6. 双服务商：ARK_* 优先、LONGCAT_* 兜底，都走 OpenAI 兼容的 chat/completions。
+6. 双服务商：LONGCAT_* 优先、ARK_* 兜底，都走 OpenAI 兼容的 chat/completions。
 
 用法
 ----
@@ -127,18 +129,18 @@ TAG_MAX = 6
 def _resolve_provider():
     """选出实际使用的服务商：(名字, base_url, model, api_key)。
 
-    Ark 优先；ARK_API_KEY 未配置（或为空）时回退 LongCat。两者都缺则返回
-    Ark 的空值，由构造函数抛出可读的报错。
+    LongCat 优先；LONGCAT_API_KEY 未配置（或为空）时回退火山方舟 Ark。
+    两者都缺时落到 Ark 分支返回空值，由构造函数抛出可读的报错。
     """
-    if (os.getenv("ARK_API_KEY") or "").strip():
-        return ("Ark",
-                os.getenv("ARK_BASE_URL"),
-                os.getenv("ARK_MODEL"),
-                os.getenv("ARK_API_KEY"))
-    return ("LongCat",
-            os.getenv("LONGCAT_BASE_URL"),
-            os.getenv("LONGCAT_MODEL"),
-            os.getenv("LONGCAT_API_KEY"))
+    if (os.getenv("LONGCAT_API_KEY") or "").strip():
+        return ("LongCat",
+                os.getenv("LONGCAT_BASE_URL"),
+                os.getenv("LONGCAT_MODEL"),
+                os.getenv("LONGCAT_API_KEY"))
+    return ("Ark",
+            os.getenv("ARK_BASE_URL"),
+            os.getenv("ARK_MODEL"),
+            os.getenv("ARK_API_KEY"))
 
 
 def _build_system_prompt(themes):
@@ -200,9 +202,10 @@ class TopicClassifier:
     def from_env(cls, env_path=None, **kwargs):
         """从 .env 构造。缺 Key 直接抛错，绝不静默降级为关键词匹配。
 
-        优先用 ARK_*（火山方舟），没有 ARK_API_KEY 时才回退到 LONGCAT_*。
-        2026-10-30 起 LongCat 两个模型都返回 402（配额耗尽），故 Ark 为主线路，
-        LongCat 配置保留不删，删掉 ARK_API_KEY 即可原样切回。
+        优先用 LONGCAT_*，没有 LONGCAT_API_KEY 时才回退到 ARK_*（火山方舟）。
+        2026-10-30 曾因 LongCat 连续 402（配额耗尽）把主力切到 Ark；
+        2026-11-06 实测该 key 恢复可用（HTTP 200，端到端判定成功），主力切回
+        LongCat，Ark 配置保留不删作兜底，删掉 LONGCAT_API_KEY 即可原样切回。
 
         显式传入的 threshold 优先于 .env 里的 TOPIC_THRESHOLD。
         """
