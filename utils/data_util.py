@@ -19,9 +19,22 @@ def norm_text(text):
 
 
 def timestamp_to_str(timestamp):
-    time_local = time.localtime(timestamp / 1000)
-    dt = time.strftime("%Y-%m-%d %H:%M:%S", time_local)
-    return dt
+    """把抖音的 create_time 转成本地时间字符串。
+
+    单位不统一：早期接口给的是毫秒，2026-11 实测网页接口给的是秒
+    （如 1793933641）。原先一律 `/1000` 导致秒被当成毫秒，落在 1970 年。
+    这里按量级判断：>=1e11 视为毫秒（1973 年以后的毫秒时间戳都在这个量级），
+    否则按秒处理。
+    """
+    if timestamp is None or timestamp == '':
+        return '未知'
+    try:
+        ts = float(timestamp)
+    except (TypeError, ValueError):
+        return '未知'
+    if abs(ts) >= 1e11:
+        ts /= 1000.0
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
 
 
 
@@ -147,6 +160,54 @@ def save_to_xlsx(datas, file_path):
 MEDIA_HEADERS = {'Referer': 'https://www.douyin.com/'}
 
 
+def _mp4_box_ok(path):
+    """校验 MP4 是否完整：要有 ftyp + moov + mdat，且盒子总长等于文件大小。
+
+    抖音 CDN 会中途断流但返回 HTTP 200，requests 不报错，写出来的 mp4 是
+    半截的。实测一条视频只下到 19 MB（完整应为 92 MB），播放时黑屏/卡顿。
+    下载器原样保存，直到人工发现。这里按 ISO BMFF 的顶层盒子链校验：
+    盒子首 4 字节是长度、接着 4 字节是类型，逐个跳；跳到最后应正好等于
+    文件长度，否则说明尾部被截断。
+    """
+    import os
+
+    size = os.path.getsize(path)
+    if size < 1024:                       # 小于 1KB 肯定不是正常视频
+        return False, "文件过小（%d 字节）" % size
+
+    required = {"ftyp", "moov", "mdat"}
+    seen = set()
+    pos = 0
+    with open(path, "rb") as f:
+        while pos < size:
+            f.seek(pos)
+            head = f.read(8)
+            if len(head) < 8:
+                return False, "偏移 %d 处不足 8 字节，文件被截断" % pos
+            box_size = int.from_bytes(head[0:4], "big")
+            box_type = head[4:8].decode("latin-1", "replace")
+            if box_size == 1:             # largesize：后 8 字节是真实长度
+                box_size = int.from_bytes(f.read(8), "big")
+            elif box_size == 0:           # 延伸到文件末尾
+                box_size = size - pos
+            if box_size <= 0:
+                return False, "盒子 %s 长度异常（%d）" % (box_type, box_size)
+            # 盒子声称的长度超出文件末尾 → 尾部被截断（断流时最常见）
+            if pos + box_size > size:
+                return False, ("盒子 %s 声称到 %d，文件只有 %d（缺 %d 字节）"
+                               % (box_type, pos + box_size, size,
+                                  pos + box_size - size))
+            seen.add(box_type)
+            pos += box_size
+
+    missing = required - seen
+    if missing:
+        return False, "缺少盒子: %s" % "/".join(sorted(missing))
+    if pos != size:
+        return False, "盒子链止于 %d，文件长 %d（差 %d 字节）" % (pos, size, size - pos)
+    return True, ""
+
+
 def download_media(path, name, url, type):
     if type == 'image':
         res = requests.get(url, headers=MEDIA_HEADERS, timeout=60)
@@ -162,10 +223,18 @@ def download_media(path, name, url, type):
         res.raise_for_status()
         size = 0
         chunk_size = 1024 * 1024
-        with open(path + '/' + name + '.mp4', mode="wb") as f:
+        full = path + '/' + name + '.mp4'
+        with open(full, mode="wb") as f:
             for data in res.iter_content(chunk_size=chunk_size):
                 f.write(data)
                 size += len(data)
+        # 断流不会抛异常，必须自己验完整性；坏了就删掉，避免当成成功
+        ok, why = _mp4_box_ok(full)
+        if not ok:
+            import os
+            os.remove(full)
+            raise IOError("视频文件不完整（%s，已下载 %d 字节）: %s"
+                          % (why, size, full))
 
 
 def save_wrok_detail(work, path):
