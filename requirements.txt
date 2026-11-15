@@ -5,7 +5,11 @@ ecdsa
 loguru
 openpyxl
 opencv-python-headless
-av
+# PyAV 必须钉 16.1.0：
+#   19.x 删了 av.open(metadata_errors=...)，faster-whisper 1.2.1 会 TypeError
+#   14.x 无 Python 3.12 预编译轮子，源码编译失败
+# faster-whisper 只声明 av>=11 无上限，不钉版本会装到 19.x 直接坏掉。
+av==16.1.0
 pillow
 python-dotenv
 qrcode
@@ -28,3 +32,7 @@ blackboxprotobuf
 backports.zstd ; python_version<'3.14'
 rocksdict==0.3.29
 jsbeautifier==2.0.3
+
+# 本地视频口播转写（离线免费，不产生额外网络请求）。
+# 模型首次运行自动下载到 ~/.cache/huggingface：small 464MB / medium 1460MB。
+faster-whisper==1.2.1

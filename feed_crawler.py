@@ -82,11 +82,17 @@ REPLY_TOP_PCT = 0.45       # 只抓「按点赞排序前 45%」的一级评论�
                            # 实测 digg 前 30% 覆盖 69% 的回复量，前 50% 覆盖
                            # 81%；取 45% 是覆盖度与请求量的折中。
                            # 设为 1.0 即抓全部（回到旧行为）。
-REPLY_BUDGET = 50          # 单条作品的回复请求数硬上限（0 = 不限）。这是唯一
+REPLY_FLOOR = 30           # 带回复的评论数 <= 此值时**全取**，不按比例打折。
+                           # 比例筛选对大作品无害（预算本来就会截到 50），但会
+                           # 误伤中小作品：某作品 51 条带回复评论只取 23 条，
+                           # 丢掉的 28 条是实打实的损失。实测 144 个作品，
+                           # 加此下阈值后全量采集的作品数 1 → 795，请求仅 +11%。
+REPLY_BUDGET = 70          # 单条作品的回复请求数硬上限（0 = 不限）。这是唯一
                            # 能保证请求量的手段：无论作品多大，最多发这么多次。
-                           # 取 50 而非更小：配合 REPLY_PAGE_SIZE=50 后单次请求
-                           # 效率提升约 10 倍，实测连续 50 次请求未触发限频
-                           # （2026-11-01 定时任务与单条采集均 35/35 成功）。
+                           # 取 70：配合 REPLY_PAGE_SIZE=50 后单次请求效率提升约
+                           # 10 倍，实测连续 50 次请求未触发限频（2026-11-01
+                           # 定时任务与单条采集均 35/35 成功）；某 154 条带回复
+                           # 评论的作品按 45% 算出 69 条，50 会白白截掉 19 条。
                            # 若再遇限频，优先加大 REPLY_PAGE_THROTTLE 而非砍预算。
 # 评论噪音过滤（见 utils/comment_filter.py）：纯 @、纯表情、有效字数 <= 6 的
 # 评论不落盘、也不补抓它底下的回复。有效字数 = 去掉 @提及与表情后的字数，
@@ -294,13 +300,16 @@ def _reply_delay(streak):
     return min(REPLY_BACKOFF_BASE * (2 ** (streak - 1)), REPLY_BACKOFF_MAX)
 
 
-def _select_reply_targets(comments, top_pct=None, budget=None):
+def _select_reply_targets(comments, top_pct=None, budget=None, floor=None):
     """挑出「值得补抓回复」的一级评论，返回 (选中列表, 说明文本)。
 
     两级筛选，目的是压住请求数——风控的根源是请求次数，不是数据量：
-      1. 按点赞降序取前 top_pct（默认 REPLY_TOP_PCT）
+      0. 带回复评论数 <= floor（默认 REPLY_FLOOR）时**全取**，不打折。
+         比例筛选对超大作品无所谓（预算本来就会截断），但会误伤中小作品：
+         某作品 51 条带回复评论按 45% 只取 23 条，丢掉的 28 条是实打实的损失。
+      1. 超过 floor 时按点赞降序取前 top_pct（默认 REPLY_TOP_PCT）
          实测 digg 前 30% 覆盖 69% 的回复量，前 50% 覆盖 81%
-      2. 再截断到 budget 条（默认 REPLY_BUDGET，0=不限）
+      2. 最后截断到 budget 条（默认 REPLY_BUDGET，0=不限）
          这是唯一能硬保证请求量上限的环节，无论作品多大都不超发
 
     `is_hot` 不参与筛选：实测带回复的评论里 95% 都是 is_hot=True，等于没筛。
@@ -309,6 +318,8 @@ def _select_reply_targets(comments, top_pct=None, budget=None):
         top_pct = REPLY_TOP_PCT
     if budget is None:
         budget = REPLY_BUDGET
+    if floor is None:
+        floor = REPLY_FLOOR
 
     todo = [c for c in comments if int(c.get("reply_comment_total") or 0) > 0]
     if not todo:
@@ -319,15 +330,19 @@ def _select_reply_targets(comments, top_pct=None, budget=None):
     todo.sort(key=lambda c: (-int(c.get("digg_count") or 0),
                              -int(c.get("reply_comment_total") or 0)))
     pct = max(0.0, min(1.0, float(top_pct)))
-    if pct < 1.0:
+
+    note = "带回复 %d 条" % total
+    if total <= floor:
+        # 量小，全取：此时打折省下的请求有限，损失的却是实打实的内容
+        picked = todo[:]
+        note += "，未超下阈值 %d → 全取" % floor
+    elif pct < 1.0:
         keep = max(1, int(round(total * pct)))   # 至少留 1 条，避免全滤光
         picked = todo[:keep]
+        note += "，按点赞取前 %.0f%% → %d 条" % (pct * 100, len(picked))
     else:
         picked = todo[:]
 
-    note = "带回复 %d 条" % total
-    if pct < 1.0:
-        note += "，按点赞取前 %.0f%% → %d 条" % (pct * 100, len(picked))
     if budget and len(picked) > budget:
         note += "，预算截断 → %d 条" % budget
         picked = picked[:budget]
@@ -335,7 +350,7 @@ def _select_reply_targets(comments, top_pct=None, budget=None):
 
 
 def _fill_replies(auth, comments, aid, top_pct=None, budget=None,
-                  min_chars=None):
+                  min_chars=None, floor=None):
     """给一级评论补抓二级回复，写回 reply_comment。
 
     comment/list/ 返回的 reply_comment 只是**预览**（实测某条 total=59 却只带
@@ -360,7 +375,7 @@ def _fill_replies(auth, comments, aid, top_pct=None, budget=None,
     回退给了服务端冷却时间；但回退有上限次数，超过 REPLY_ABORT_AFTER 次
     连续失败仍判定为真风控，放弃剩余。
     """
-    todo, note = _select_reply_targets(comments, top_pct, budget)
+    todo, note = _select_reply_targets(comments, top_pct, budget, floor)
     if not todo:
         return True
     log("  %s 补抓二级回复：%s（实际请求 %d 次）" % (aid, note, len(todo)))
@@ -368,19 +383,37 @@ def _fill_replies(auth, comments, aid, top_pct=None, budget=None,
     dropped = 0
     streak = 0          # 连续失败次数
     aborted = False
+    n_ok = 0            # 请求未抛异常的次数
+    n_err = 0           # 抛异常次数
+    n_empty = 0         # 未抛异常但一条回复都没拿到
+    empty_samples = []
+    err_samples = []
     for i, c in enumerate(todo):
         try:
             reps = _fetch_all_inner_comments(auth, c, REPLY_LIMIT)
+            n_ok += 1
             kept, n_drop, _reasons = filter_comments(reps, min_chars)
             dropped += n_drop
             c["reply_comment"] = kept
             got += len(kept)
+            # 请求成功但没拿到任何回复：接口会返回空列表（评论已删/被折叠），
+            # 这不是异常，但必须记录——否则日志只显示"47/50 成功"，另外 3 条
+            # 为什么没数据无从判断（2026-11-01 实测踩到）。
+            if not reps:
+                n_empty += 1
+                if len(empty_samples) < 5:
+                    empty_samples.append("%s(total=%s)"
+                                         % (c.get("cid"),
+                                            c.get("reply_comment_total")))
             if streak:
                 log("    cid=%s 已恢复（此前连续失败 %d 次）"
                     % (c.get("cid"), streak))
             streak = 0
         except Exception as err:  # noqa: BLE001
             streak += 1
+            n_err += 1
+            if len(err_samples) < 5:
+                err_samples.append("%s: %s" % (c.get("cid"), str(err)[:80]))
             # 保留接口自带的预览回复，不要清空
             log("    cid=%s 回复抓取失败（连续 %d 次，将回退 %.0fs），保留预览: %s"
                 % (c.get("cid"), streak, _reply_delay(streak), str(err)[:90]))
@@ -396,12 +429,21 @@ def _fill_replies(auth, comments, aid, top_pct=None, budget=None,
         % (aid, got, len([c for c in todo if len(c.get("reply_comment") or [])]),
            len(todo), "，已中止" if aborted else "",
            "，噪音过滤丢弃 %d 条" % dropped if dropped else ""))
+    # 明细汇总：没有这段，"47/50" 里少掉的 3 条无从追溯
+    if n_empty or n_err:
+        log("  %s 回复请求明细：无异常 %d，返回空 %d，抛异常 %d"
+            % (aid, n_ok, n_empty, n_err))
+        if n_empty:
+            log("    返回空（评论可能已删或被折叠）: %s"
+                % ", ".join(empty_samples))
+        if n_err:
+            log("    抛异常: %s" % " | ".join(err_samples))
     return not aborted
 
 
 def download_one(auth, aw, store, round_id, reply_top_pct=None, reply_budget=None,
-                 min_chars=None):
-    """下载视频 + 抓评论。返回 (ok, comment_count)。"""
+                 min_chars=None, reply_floor=None, transcribe_model=None):
+    """下载视频 + 抓评论（可选本地转写）。返回 (ok, comment_count)。"""
     from utils.data_util import download_work, handle_work_info
 
     aid = aw.get("aweme_id")
@@ -438,7 +480,7 @@ def download_one(auth, aw, store, round_id, reply_top_pct=None, reply_budget=Non
 
         def _do():
             try:
-                download_work(work_info, MEDIA_DIR, "media")
+                box["path"] = download_work(work_info, MEDIA_DIR, "media")
                 box["ok"] = True
             except Exception as exc:  # noqa: BLE001
                 box["err"] = exc
@@ -451,6 +493,20 @@ def download_one(auth, aw, store, round_id, reply_top_pct=None, reply_budget=Non
         elif box.get("ok"):
             ok = True
             log("  %s 视频已下载" % aid)
+            if transcribe_model:
+                try:
+                    from utils.transcriber import transcribe_work_dir
+                    text, meta = transcribe_work_dir(box["path"],
+                                                     model_size=transcribe_model)
+                    if meta:
+                        log("  %s 已转写（%s, %d 字, %.0fs）"
+                            % (aid, meta["model"], meta["chars"], meta["elapsed"]))
+                    elif text is None:
+                        log("  %s 图集作品，跳过转写" % aid)
+                except Exception as err:  # noqa: BLE001
+                    # 转写失败不该让整条采集失败，视频和评论照常保留
+                    log("  %s 转写失败（不影响采集）: %s"
+                        % (aid, str(err)[:120]))
         else:
             log("  %s 视频下载失败: %s"
                 % (aid, str(box.get("err"))[:120]))
@@ -469,7 +525,7 @@ def download_one(auth, aw, store, round_id, reply_top_pct=None, reply_budget=Non
         comments, fstats = filter_tree(comments, min_chars)
         log("  %s 评论过滤：%s" % (aid, format_stats(fstats)))
         if not _fill_replies(auth, comments, aid, reply_top_pct, reply_budget,
-                             min_chars):
+                             min_chars, reply_floor):
             # 回复被风控中止：保留已抓到的部分，但仍落盘，不要连一级评论一起丢
             log("  %s 回复抓取不完整（可能已限频），保存已获取部分" % aid)
         n_comment = store.save_comments(aid, comments)
@@ -599,7 +655,9 @@ def run(args):
             ok, n = download_one(auth, aw, store, round_id,
                 reply_top_pct=args.reply_top_pct,
                 reply_budget=args.reply_budget,
-                min_chars=args.min_chars)
+                min_chars=args.min_chars,
+                reply_floor=args.reply_floor,
+                transcribe_model=args.transcribe)
             counts["downloaded"] += 1 if ok else 0
             counts["comments"] += n
             time.sleep(2)
@@ -696,7 +754,9 @@ def run_one(args):
         ok, n = download_one(auth, aw, store, round_id,
             reply_top_pct=args.reply_top_pct,
             reply_budget=args.reply_budget,
-            min_chars=args.min_chars)
+            min_chars=args.min_chars,
+            reply_floor=args.reply_floor,
+            transcribe_model=args.transcribe)
         store.finish_round(round_id, fetched=1,
                            classified=1 if classifier.has_signal(aw) else 0,
                            hit=1 if topics else 0,
@@ -741,6 +801,10 @@ def main(argv=None):
                     default=float(os.getenv("REPLY_TOP_PCT") or REPLY_TOP_PCT),
                     help="只抓按点赞排序前百分之几的评论下的回复，"
                          "默认 %.2f；设为 1.0 抓全部" % REPLY_TOP_PCT)
+    ap.add_argument("--reply-floor", type=int,
+                    default=int(os.getenv("REPLY_FLOOR") or REPLY_FLOOR),
+                    help="带回复的评论数不超过该值时全取、不按比例打折，"
+                         "默认 %d；0 表示始终按比例" % REPLY_FLOOR)
     ap.add_argument("--reply-budget", type=int,
                     default=int(os.getenv("REPLY_BUDGET") or REPLY_BUDGET),
                     help="单条作品回复请求数硬上限，默认 %d；0 表示不限"
@@ -750,6 +814,11 @@ def main(argv=None):
                     help="有效字数（去掉@提及与表情后）不超过该值的评论不抓、"
                          "也不抓它底下的回复，默认 %d；0 表示只滤纯@/纯表情"
                          % COMMENT_MIN_CHARS)
+    ap.add_argument("--transcribe", nargs="?", const="medium", default=None,
+                    choices=("small", "medium"),
+                    help="下载后本地转写视频口播（faster-whisper，离线免费）。"
+                         "不带值时用 medium；可选 small 更快但准确率低。"
+                         "不加此参数则不转写")
     args = ap.parse_args(argv)
 
     if args.stats:
