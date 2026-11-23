@@ -34,12 +34,17 @@ def test_pure_image_is_kept():
     extras = [{"start": 0, "end": 3, "user_id": "1", "type": 0}]
     assert noise_reason(_c("@某人", extras,
                            image_list=[{"origin_url": {}}])) is None
+    # 图 + 少量文字（有效 2 字）也保留：图片不受字数规则约束
+    assert noise_reason(_c("看图", image_list=[{"origin_url": {}}])) is None
     # 空 image_list 不算有图，仍按纯表情丢
     assert noise_reason(_c("", image_list=[])) == "纯表情"
 
 
 def test_short_text_is_dropped_by_length():
-    assert noise_reason(_c("怎么弄")) == "字数<=6"
+    assert noise_reason(_c("怎么弄")) == "字数<=4"
+    # 边界：正好 4 字丢，5 字留
+    assert noise_reason(_c("怎么做到")) == "字数<=4"
+    assert noise_reason(_c("怎么做到呢")) is None
     assert noise_reason(_c("怎么弄的，教我一下")) is None
 
 
@@ -47,7 +52,7 @@ def test_mention_and_emoji_do_not_count_as_chars():
     # 有效字数 = 去 @提及 + 表情后：2 字 → 丢
     extras = [{"start": 0, "end": 4, "user_id": "1", "type": 0},
               {"start": 5, "end": 9, "type": 31}]
-    assert noise_reason(_c("@某某 加油[泪奔]", extras)) == "字数<=6"
+    assert noise_reason(_c("@某某 加油[泪奔]", extras)) == "字数<=4"
     # 有效 9 字 → 留
     assert noise_reason(_c("@某某 这个视频拍得真好", [
         {"start": 0, "end": 4, "user_id": "1", "type": 0}])) is None
@@ -67,7 +72,7 @@ def test_timestamp_extra_is_stripped():
 def test_threshold_is_configurable_and_zero_keeps_short_text():
     assert noise_reason(_c("怎么弄"), max_short=0) is None
     assert noise_reason(_c("[赞]"), max_short=0) == "纯表情"
-    assert MAX_SHORT_CHARS == 6
+    assert MAX_SHORT_CHARS == 4
 
 
 def test_filter_comments_counts_reasons():
@@ -78,7 +83,7 @@ def test_filter_comments_counts_reasons():
     ])
     assert [c["text"] for c in kept] == ["这条视频的信息量真的很大"]
     assert dropped == 2
-    assert reasons == {"字数<=6": 1, "纯表情": 1}
+    assert reasons == {"字数<=4": 1, "纯表情": 1}
 
 
 def test_filter_tree_prunes_preview_replies_without_mutating_input():

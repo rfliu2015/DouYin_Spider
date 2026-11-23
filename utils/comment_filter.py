@@ -14,13 +14,13 @@
 
   - 纯 @ 别人        → 有效 0 字 → 丢弃
   - 纯表情包          → 有效 0 字 → 丢弃
-  - 纯图片（有 image_list、无文字）→ 有信息量 → **保留**
-  - 「@某某 加油」    → 有效 2 字 → 丢弃（<= 6）
+  - 带图片（image_list 非空）→ 有信息量 → **一律保留**
+  - 「@某某 加油」    → 有效 2 字 → 丢弃（<= 4）
   - 「@某某 这个视频拍得真好」→ 有效 9 字 → 保留
 
 三类合成一条规则：有效字数 <= MAX_SHORT_CHARS 即丢弃。二级回复套用同一规则
 （按需求方选择：回复也过滤，只省存储不省请求——回复是按父评论翻页取的）。
-纯图片评论不受字数规则约束，单独保留（见 noise_reason）。
+带图评论先判、直接保留，不参与字数与纯表情判定（见 noise_reason）。
 
 怎么识别
 --------
@@ -41,7 +41,8 @@ from __future__ import annotations
 
 import re
 
-MAX_SHORT_CHARS = 6          # 有效字数 <= 6 视为噪音（需求：6 个字及以下）
+MAX_SHORT_CHARS = 4          # 有效字数 <= 4 视为噪音（需求：4 个字及以下；
+                             # 2026-11-22 由 6 收紧，减少无信息量的短评）
 
 # text_extra 里需要从正文中剔除的类型：提及、时间戳
 _DROP_TYPES = frozenset((0, 16, 18))
@@ -108,8 +109,9 @@ def effective_len(text, extras=None):
 def _has_image(comment):
     """这条评论是否带图片。
 
-    纯图片评论的形态是 text 为空 + image_list 非空（实测 73 条样本）。
-    这类内容有信息量，不能按「纯表情」丢掉，所以单独识别后保留。
+    带图评论的形态是 text 为空 + image_list 非空（实测 73 条样本），也可能
+    是「图 + 少量文字」。图片本身是信息，所以只要 image_list 非空就保留，
+    既不当纯表情丢，也不受字数阈值约束。
     """
     return bool(comment.get("image_list"))
 
@@ -121,15 +123,16 @@ def noise_reason(comment, max_short=None):
     text = comment.get("text") or ""
     extras = comment.get("text_extra") or []
 
+    # 带图评论一律保留：图片优先于纯表情和字数规则，先判后返回
+    if _has_image(comment):
+        return None
+
     eff = effective_text(text, extras)
     n = len(_WS.sub("", eff))
     if n == 0:
-        # 纯图片优先于「纯表情」：没有文字但有图，是有内容的评论
-        if _has_image(comment):
-            return None
         has_mention = any(e.get("type") == 0 for e in extras) or "@" in text
         return "纯@" if has_mention else "纯表情"
-    if max_short is not None and n <= max_short:
+    if n <= max_short:
         return "字数<=%d" % max_short
     return None
 
@@ -183,7 +186,7 @@ def filter_tree(comments, max_short=None):
 
 
 def format_stats(stats):
-    """一行日志：一级 100 → 62（丢 38：纯@ 12/纯表情 9/字数<=6 17），回复 …"""
+    """一行日志：一级 100 → 62（丢 38：纯@ 12/纯表情 9/字数<=4 17），回复 …"""
     def _fmt(reasons):
         if not reasons:
             return "无"
