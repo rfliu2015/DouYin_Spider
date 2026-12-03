@@ -38,6 +38,7 @@ for _stream in (sys.stdout, sys.stderr):
 from dy_apis.douyin_im import (  # noqa: E402
     DouyinIM, Session, fetch_uid_from_auth, session_from_env,
 )
+from dyspider import im as _im  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_ROOT = os.path.join(ROOT, "datas", "im")
@@ -49,59 +50,16 @@ def log(msg):
 
 
 def load_json(path, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:  # noqa: BLE001
-        log(f"{os.path.basename(path)} 读取失败，按空处理: {e}")
-        return default
+    return _im.load_json(path, default)
 
 
 def save_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    _im.save_json(path, data)
 
 
 def merge_messages(existing, incoming):
-    """按 message_id 合并，返回 (新列表, 本次新增数)。
-
-    message_id 是服务端雪花 id，天然幂等；没有 id 的消息退回按
-    (sender_uid, timestamp_ms, text) 三元组去重，避免重复写入。
-    """
-    by_id = {}
-    seen_fallback = set()
-    for m in existing:
-        mid = m.get("message_id") or 0
-        if mid:
-            by_id[mid] = m
-        else:
-            seen_fallback.add((m.get("sender_uid"), m.get("timestamp_ms"),
-                               (m.get("text") or "")[:120]))
-
-    added = 0
-    for m in incoming:
-        mid = m.get("message_id") or 0
-        if mid:
-            if mid not in by_id:
-                by_id[mid] = m
-                added += 1
-        else:
-            key = (m.get("sender_uid"), m.get("timestamp_ms"),
-                   (m.get("text") or "")[:120])
-            if key not in seen_fallback:
-                seen_fallback.add(key)
-                by_id[-(len(by_id) + 1)] = m   # 无 id 的用负数占位，仅供排序
-                added += 1
-
-    merged = sorted(by_id.values(),
-                    key=lambda m: (m.get("timestamp_ms") or 0,
-                                   m.get("message_id") or 0))
-    return merged, added
+    """按 message_id 合并，返回 (新列表, 本次新增数)。实现在 dyspider.im。"""
+    return _im.merge_messages(existing, incoming)
 
 
 def build_session(args):

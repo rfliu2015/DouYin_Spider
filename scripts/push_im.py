@@ -33,6 +33,10 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:  # noqa: BLE001
         pass
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from dyspider import im as _im  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IM_ROOT = os.path.join(ROOT, "datas", "im")
 INDEX_PATH = os.path.join(IM_ROOT, "conversations.json")
@@ -55,73 +59,19 @@ def log(msg):
 
 
 def load_json(path, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:  # noqa: BLE001
-        log(f"{os.path.basename(path)} 读取失败，按空处理: {e}")
-        return default
+    return _im.load_json(path, default)
 
 
 def save_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    _im.save_json(path, data)
 
 
 def format_messages(group_label, messages):
-    """把一批消息渲染成企微 markdown。图片消息只留占位，由图片通道另发。"""
-    lines = [f"### 📩 {group_label}", ""]
-    for m in messages:
-        t = m.get("time", "")[5:16]          # 12-03 08:31
-        kind = m.get("kind", "")
-        text = " ".join((m.get("text") or "").split())
-        if len(text) > MAX_TEXT_CHARS:
-            text = text[:MAX_TEXT_CHARS] + "…（已截断，完整内容见本地）"
-        who = "我" if m.get("is_self") else f"uid{m.get('sender_uid')}"
-        if kind == "image":
-            # 图片正文是加密 URL，没有可读内容；正文里只留一行，图另发
-            lines.append(f"> {t} [{who}]\n> [图片]")
-        elif kind in ("share", "card"):
-            lines.append(f"> {t} [{who}]\n> {text}")
-        elif kind == "system":
-            lines.append(f"> {t} {text}")
-        else:
-            lines.append(f"> {t} [{who}]\n> {text}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return _im.format_messages(group_label, messages)
 
 
 def ensure_images(message):
-    """按需下载并解密图片，返回本地路径列表（失败返回空）。
-
-    图片对同一条消息只下一次：已存在同名文件就直接复用。
-    文件名用 message_id，天然唯一且可追溯。
-    """
-    from dy_apis.douyin_im import download_image
-
-    path = os.path.join(MEDIA_DIR, f"{message.get('message_id')}.png")
-    if os.path.exists(path) and os.path.getsize(path) > 0:
-        return [path]
-
-    media = message.get("media") or {}
-    obj = {"resource_url": {"skey": media.get("skey", ""),
-                            **{k: [v] for k, v in (media.get("urls") or {}).items()
-                               if v}}}
-    try:
-        data = download_image(obj)
-    except Exception as e:  # noqa: BLE001
-        log(f"图片 {message.get('message_id')} 下载失败: {type(e).__name__}: {e}")
-        return []
-    os.makedirs(MEDIA_DIR, exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(data)
-    return [path]
-
+    return _im.ensure_images(message, MEDIA_DIR)
 
 
 def main(argv=None):
