@@ -8,6 +8,8 @@ dist/
 downloads/
 eggs/
 .eggs/
+*.egg-info/
+*.egg
 lib/
 lib64/
 parts/
