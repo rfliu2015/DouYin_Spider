@@ -1,0 +1,14 @@
+{
+  "_comment": "关注博主清单。键=显示名（脚本按名字查这里），值=douyin_id(抖音号, 可选) + sec_uid。新增/更换固定博主只改本文件：复制一条、改名字和 ID 即可。日常视频采集（daily_pick_video.py）不走本文件，它按 --unique-id 运行时解析。",
+  "擒牛正哥": {
+    "sec_uid": "MS4wLjABAAAARknKDhJxDocXuwNIplbdC1XWw9N5xGvSXQ_SrSvSRMY"
+  },
+  "天梯作手": {
+    "douyin_id": "42164427440",
+    "sec_uid": "MS4wLjABAAAAZY6j__iyhXnyiB4ZqbBd0J-7BJNU2jgMl_ToVGObFHvSrhYyz6D-UqBvvb8OhnV_"
+  },
+  "挽留": {
+    "douyin_id": "1714159372",
+    "sec_uid": "MS4wLjABAAAAYpyNPd2dZ5FlZIjv-iQniWpxHowFQ5ZSkRuJBREdXtU"
+  }
+}

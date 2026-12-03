@@ -29,10 +29,27 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:  # noqa: BLE001
         pass
 
-TARGET_SEC_UID = "MS4wLjABAAAARknKDhJxDocXuwNIplbdC1XWw9N5xGvSXQ_SrSvSRMY"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 博主身份只在 config/authors.json 维护：本脚本只留「名字」选择器，
+# sec_uid 等信息从那里读。新增/更换固定博主只改 authors.json，不动这里。
+AUTHOR_NAME = "擒牛正哥"
+
+
+def load_author(name):
+    """按名字读 config/authors.json 里的一条博主信息。"""
+    path = os.path.join(ROOT, "config", "authors.json")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if name not in data:
+        raise KeyError(f"config/authors.json 里没有博主「{name}」，请补上 sec_uid")
+    return data[name]
+
+
+_A = load_author(AUTHOR_NAME)
+TARGET_SEC_UID = _A["sec_uid"]
 TARGET_URL = f"https://www.douyin.com/user/{TARGET_SEC_UID}"
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_ROOT = os.path.join(ROOT, "datas", "daily")
 STATE_PATH = os.path.join(OUT_ROOT, "state.json")
 
@@ -249,7 +266,7 @@ def main(argv=None):
 
             for meta in results:
                 # caption 必须带博主名：群里多个机器人混发，没有名字分不清是谁
-                author = meta.get("author") or "擒牛正哥"
+                author = meta.get("author") or AUTHOR_NAME
                 caption = f"{author} {meta['created_at']} {meta['desc']}".strip()
                 sent, errs = send_images(meta["images"], caption)
                 meta["telegram_sent"] = len(sent)

@@ -33,12 +33,29 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:  # noqa: BLE001
         pass
 
-NICKNAME = "天梯作手"
-DOUYIN_ID = "42164427440"
-SEC_UID = "MS4wLjABAAAAZY6j__iyhXnyiB4ZqbBd0J-7BJNU2jgMl_ToVGObFHvSrhYyz6D-UqBvvb8OhnV_"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 博主身份只在 config/authors.json 维护：本脚本只留「名字」选择器，
+# douyin_id / sec_uid 从那里读。新增/更换固定博主只改 authors.json，不动这里。
+AUTHOR_NAME = "天梯作手"
+
+
+def load_author(name):
+    """按名字读 config/authors.json 里的一条博主信息。"""
+    path = os.path.join(ROOT, "config", "authors.json")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if name not in data:
+        raise KeyError(f"config/authors.json 里没有博主「{name}」，请补上 sec_uid")
+    return data[name]
+
+
+_A = load_author(AUTHOR_NAME)
+NICKNAME = AUTHOR_NAME
+DOUYIN_ID = _A["douyin_id"]
+SEC_UID = _A["sec_uid"]
 TARGET_URL = f"https://www.douyin.com/user/{SEC_UID}"
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_ROOT = os.path.join(ROOT, "datas", "daily", "tt")
 STATE_PATH = os.path.join(OUT_ROOT, "state.json")
 
@@ -119,7 +136,7 @@ def download_image(url_list, dest):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="抓取天梯作手当天午评图文并发 Telegram")
+    ap = argparse.ArgumentParser(description=f"抓取{NICKNAME}当天午评图文并发 Telegram")
     ap.add_argument("--date", help="指定日期 YYYY-MM-DD，默认今天")
     ap.add_argument("--slot", default="", help="时间点标记，如 12:10 / 14:50，仅用于日志和输出")
     ap.add_argument("--pages", type=int, default=3, help="最多翻几页")

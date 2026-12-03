@@ -3,7 +3,8 @@
 """抓取「挽留」（抖音号 1714159372）当天发布的龙虎榜图文，下载图片。
 
 与 daily_pick.py 的区别：
-  - 博主固定为挽留（sec_uid 见下），输出/去重状态独立在 datas/daily/lhl/，
+  - 博主固定为挽留（douyin_id/sec_uid 在 config/authors.json），
+    输出/去重状态独立在 datas/daily/lhl/，
     不和擒牛正哥的 12:10 任务互相污染。
   - **本脚本不记 state**。「已发送」标记由 lhb-table skill 在表格发到
     Telegram 成功之后调用 `--mark-sent` 完成——避免发图失败却误记已推送。
@@ -33,11 +34,28 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:  # noqa: BLE001
         pass
 
-SEC_UID = "MS4wLjABAAAAYpyNPd2dZ5FlZIjv-iQniWpxHowFQ5ZSkRuJBREdXtU"
-TARGET_URL = f"https://www.douyin.com/user/{SEC_UID}"
-DOUYIN_ID = "1714159372"
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 博主身份只在 config/authors.json 维护：本脚本只留「名字」选择器，
+# douyin_id / sec_uid 从那里读。新增/更换固定博主只改 authors.json，不动这里。
+AUTHOR_NAME = "挽留"
+
+
+def load_author(name):
+    """按名字读 config/authors.json 里的一条博主信息。"""
+    path = os.path.join(ROOT, "config", "authors.json")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if name not in data:
+        raise KeyError(f"config/authors.json 里没有博主「{name}」，请补上 sec_uid")
+    return data[name]
+
+
+_A = load_author(AUTHOR_NAME)
+SEC_UID = _A["sec_uid"]
+TARGET_URL = f"https://www.douyin.com/user/{SEC_UID}"
+DOUYIN_ID = _A["douyin_id"]
+
 OUT_ROOT = os.path.join(ROOT, "datas", "daily", "lhl")
 STATE_PATH = os.path.join(OUT_ROOT, "state.json")
 
@@ -116,7 +134,7 @@ def download_image(url_list, dest):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="抓取挽留当天的龙虎榜图文")
+    ap = argparse.ArgumentParser(description=f"抓取{AUTHOR_NAME}当天的龙虎榜图文")
     ap.add_argument("--date", help="指定日期 YYYY-MM-DD，默认今天")
     ap.add_argument("--pages", type=int, default=3, help="最多翻几页")
     ap.add_argument("--mark-sent", nargs="+", metavar="AWEME_ID",

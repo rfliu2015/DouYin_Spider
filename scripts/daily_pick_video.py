@@ -8,6 +8,10 @@
     （含 info.json / video.mp4 / detail.txt），这样 douyin-transcript skill 之后
     的 transcribe_work_dir() 与 archive_transcript.py 都能直接吃。
   - 去重状态独立在 datas/daily/vid_<slug>/state.json，按作品 id 全局去重。
+  - 博主不固定：按 --unique-id 运行时解析（search_some_user），不走
+    config/authors.json，也不该被改成固定博主或移除 --unique-id。
+    (待补充：daily_pick_video.py 如何读取 authors.json)
+    当前缓存目录里的 88081649493 / CZZYS 只是去重状态目录名，不是配置。
 
 用法：
     python scripts/daily_pick_video.py --unique-id CZZYS                # 当天，只抓
