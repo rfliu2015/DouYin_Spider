@@ -33,6 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from dyspider import authors as _authors  # noqa: E402
+from dyspider import collect as _collect  # noqa: E402
 from dyspider import feed as _feed  # noqa: E402
 from dyspider import state as _state  # noqa: E402
 
@@ -97,6 +98,13 @@ def recent_history(works, days=6, exclude_ids=()):
     return [seen_days[d] for d in sorted(seen_days, reverse=True)]
 
 
+def build_profile():
+    """采集器行为参数。state 键为 pushed，投递成功后才写。"""
+    return _collect.Profile(
+        AUTHOR_NAME, OUT_ROOT, STATE_PATH,
+        state_key="pushed", fallback_desc=False, write_state=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="抓取博主当天图文作品")
     ap.add_argument("--date", help="指定日期 YYYY-MM-DD，默认今天")
@@ -129,62 +137,10 @@ def main(argv=None):
                          ensure_ascii=False))
         return 2
 
-    state = load_state()
-    pushed = set(state["pushed"])
-    now = time.time()
-    picked = []
-    for w in works:
-        ct = w.get("create_time") or 0
-        day = time.strftime("%Y-%m-%d", time.localtime(ct))
-        if args.max_age_hours is not None:
-            if now - ct > args.max_age_hours * 3600 or ct > now + 300:
-                continue
-        elif day != today:
-            continue
-        if not (w.get("images") or []):
-            continue
-        if not args.force and w.get("aweme_id") in pushed:
-            log(f"跳过已推送 {w.get('aweme_id')}")
-            continue
-        picked.append(w)
-
-    picked.sort(key=lambda x: x.get("create_time") or 0)
-    log(f"当天候选 {len(picked)} 条（图文）")
-
-    results = []
-    for w in picked:
-        aid = str(w.get("aweme_id"))
-        created = time.strftime("%Y-%m-%d %H:%M", time.localtime(w.get("create_time") or 0))
-        work_dir = os.path.join(OUT_ROOT, today[:7], f"{today}_{aid}")
-        os.makedirs(work_dir, exist_ok=True)
-
-        images = []
-        for idx, im in enumerate(w.get("images") or []):
-            dest = os.path.join(work_dir, f"{idx:02d}.jpg")
-            if os.path.exists(dest) and os.path.getsize(dest) > 2048:
-                images.append(dest)
-                continue
-            ok = download_image(im.get("url_list") or [], dest)
-            if ok:
-                images.append(dest)
-            else:
-                log(f"  图 {idx} 下载失败")
-                if os.path.exists(dest):
-                    os.remove(dest)
-            time.sleep(0.3)
-
-        meta = {
-            "aweme_id": aid,
-            "desc": w.get("desc", ""),
-            "created_at": created,
-            "images": images,
-            "url": f"https://www.douyin.com/note/{aid}",
-            "author": (w.get("author") or {}).get("nickname", ""),
-        }
-        with open(os.path.join(work_dir, "meta.json"), "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=2)
-        results.append(meta)
-        log(f"  {created} {aid} {len(images)} 张图 → {work_dir}")
+    profile = build_profile()
+    results = _collect.collect(
+        works, profile, today=today,
+        max_age_hours=args.max_age_hours, force=args.force)
 
     out = {
         "ok": True,
@@ -238,8 +194,7 @@ def main(argv=None):
             else:
                 log(f"  {meta['aweme_id']} 全通道投递失败，不记入 state，等下一轮重试")
         if delivered:
-            state["pushed"].extend(delivered)
-            save_state(state)
+            _collect.record_state(results, profile, delivered_ids=delivered)
 
     print(json.dumps(out, ensure_ascii=False))
     return 0 if results else 1

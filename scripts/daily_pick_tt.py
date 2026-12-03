@@ -37,6 +37,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from dyspider import authors as _authors  # noqa: E402
+from dyspider import collect as _collect  # noqa: E402
 from dyspider import feed as _feed  # noqa: E402
 from dyspider import state as _state  # noqa: E402
 
@@ -80,6 +81,13 @@ def download_image(url_list, dest):
     return _feed.download_image(url_list, dest, ua=UA)
 
 
+def build_profile():
+    """采集器行为参数。天梯作手的 desc 常为空，用「月.日图文」兜底。"""
+    return _collect.Profile(
+        AUTHOR_NAME, OUT_ROOT, STATE_PATH,
+        state_key="pushed", fallback_desc=True, write_state=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=f"抓取{NICKNAME}当天午评图文并发 Telegram")
     ap.add_argument("--date", help="指定日期 YYYY-MM-DD，默认今天")
@@ -106,63 +114,8 @@ def main(argv=None):
                          ensure_ascii=False))
         return 2
 
-    state = load_state()
-    pushed = set(state["pushed"])
-    picked = []
-    for w in works:
-        ct = w.get("create_time") or 0
-        if time.strftime("%Y-%m-%d", time.localtime(ct)) != today:
-            continue
-        if not (w.get("images") or []):
-            continue
-        if not args.force and str(w.get("aweme_id")) in pushed:
-            log(f"跳过已推送 {w.get('aweme_id')}")
-            continue
-        picked.append(w)
-
-    picked.sort(key=lambda x: x.get("create_time") or 0)
-    log(f"当天候选 {len(picked)} 条（图文，未推送）")
-
-    results = []
-    for w in picked:
-        aid = str(w.get("aweme_id"))
-        ct = w.get("create_time") or 0
-        created = time.strftime("%Y-%m-%d %H:%M", time.localtime(ct))
-        # 天梯作手的作品 desc 基本都为空，留空会让归档文件变成「未命名」。
-        # 用发文日期兜一个稳定标题，供 archive_transcript.py 命名使用。
-        desc = (w.get("desc") or "").strip()
-        if not desc:
-            desc = "%d.%d图文" % (time.localtime(ct).tm_mon, time.localtime(ct).tm_mday)
-        work_dir = os.path.join(OUT_ROOT, today[:7], f"{today}_{aid}")
-        os.makedirs(work_dir, exist_ok=True)
-
-        images = []
-        for idx, im in enumerate(w.get("images") or []):
-            dest = os.path.join(work_dir, f"{idx:02d}.jpg")
-            if os.path.exists(dest) and os.path.getsize(dest) > 2048:
-                images.append(dest)
-                continue
-            if download_image(im.get("url_list") or [], dest):
-                images.append(dest)
-            else:
-                log(f"  图 {idx} 下载失败")
-                if os.path.exists(dest):
-                    os.remove(dest)
-            time.sleep(0.3)
-
-        meta = {
-            "aweme_id": aid,
-            "desc": desc,
-            "created_at": created,
-            "images": images,
-            "url": f"https://www.douyin.com/note/{aid}",
-            "author": (w.get("author") or {}).get("nickname", NICKNAME),
-            "work_dir": work_dir,
-        }
-        with open(os.path.join(work_dir, "meta.json"), "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=2)
-        results.append(meta)
-        log(f"  {created} {aid} {len(images)} 张图 → {work_dir}")
+    profile = build_profile()
+    results = _collect.collect(works, profile, today=today, force=args.force)
 
     out = {
         "ok": True,
@@ -205,8 +158,7 @@ def main(argv=None):
             else:
                 log(f"  {meta['aweme_id']} Telegram 投递失败，不记入 state，等下一轮重试")
         if delivered:
-            state["pushed"].extend(delivered)
-            save_state(state)
+            _collect.record_state(results, profile, delivered_ids=delivered)
 
     print(json.dumps(out, ensure_ascii=False))
     return 0 if results else 1

@@ -38,6 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from dyspider import authors as _authors  # noqa: E402
+from dyspider import collect as _collect  # noqa: E402
 from dyspider import feed as _feed  # noqa: E402
 from dyspider import state as _state  # noqa: E402
 
@@ -80,6 +81,17 @@ def download_image(url_list, dest):
     return _feed.download_image(url_list, dest, ua=UA)
 
 
+def build_profile():
+    """采集器行为参数。
+
+    state 键是 sent，且 **本脚本不写 state**：表格发到 Telegram 成功后由
+    lhb-table skill 调 --mark-sent 回填，避免发图失败却误记已发送。
+    """
+    return _collect.Profile(
+        AUTHOR_NAME, OUT_ROOT, STATE_PATH,
+        state_key="sent", fallback_desc=False, write_state=False)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=f"抓取{AUTHOR_NAME}当天的龙虎榜图文")
     ap.add_argument("--date", help="指定日期 YYYY-MM-DD，默认今天")
@@ -90,10 +102,11 @@ def main(argv=None):
                     help="把原图先发到 Telegram（一般不需要，表格才是交付物）")
     args = ap.parse_args(argv)
 
+    profile = build_profile()
+
     if args.mark_sent:
-        state = load_state()
-        state["sent"] = list(dict.fromkeys(state["sent"] + args.mark_sent))
-        save_state(state)
+        n = _collect.mark_sent(profile, dict.fromkeys(args.mark_sent))
+        log(f"已标记 {n} 条为已发送")
         print(json.dumps({"ok": True, "marked": args.mark_sent}, ensure_ascii=False))
         return 0
 
@@ -113,57 +126,7 @@ def main(argv=None):
                          ensure_ascii=False))
         return 2
 
-    state = load_state()
-    sent = set(state["sent"])
-    picked = []
-    for w in works:
-        ct = w.get("create_time") or 0
-        day = time.strftime("%Y-%m-%d", time.localtime(ct))
-        if day != today:
-            continue
-        if not (w.get("images") or []):
-            continue
-        if w.get("aweme_id") in sent:
-            log(f"跳过已发送 {w.get('aweme_id')}")
-            continue
-        picked.append(w)
-
-    picked.sort(key=lambda x: x.get("create_time") or 0)
-    log(f"当天候选 {len(picked)} 条（图文，未发送）")
-
-    results = []
-    for w in picked:
-        aid = str(w.get("aweme_id"))
-        created = time.strftime("%Y-%m-%d %H:%M", time.localtime(w.get("create_time") or 0))
-        work_dir = os.path.join(OUT_ROOT, today[:7], f"{today}_{aid}")
-        os.makedirs(work_dir, exist_ok=True)
-
-        images = []
-        for idx, im in enumerate(w.get("images") or []):
-            dest = os.path.join(work_dir, f"{idx:02d}.jpg")
-            if os.path.exists(dest) and os.path.getsize(dest) > 2048:
-                images.append(dest)
-                continue
-            if download_image(im.get("url_list") or [], dest):
-                images.append(dest)
-            else:
-                log(f"  图 {idx} 下载失败")
-                if os.path.exists(dest):
-                    os.remove(dest)
-            time.sleep(0.3)
-
-        meta = {
-            "aweme_id": aid,
-            "desc": w.get("desc", ""),
-            "created_at": created,
-            "images": images,
-            "url": f"https://www.douyin.com/note/{aid}",
-            "author": (w.get("author") or {}).get("nickname", ""),
-        }
-        with open(os.path.join(work_dir, "meta.json"), "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=2)
-        results.append(meta)
-        log(f"  {created} {aid} {len(images)} 张图 → {work_dir}")
+    results = _collect.collect(works, profile, today=today)
 
     if args.send_images and results:
         try:
