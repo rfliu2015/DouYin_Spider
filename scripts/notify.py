@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 # coding=utf-8
-"""把文字结果投递到 Telegram（走 dsh-im 的主动投递接口）。
+"""把文字结果投递到 Telegram（直接打 Telegram Bot API）。
 
-为什么要这个脚本：DSH 定时任务发起的 turn，dsh-im 只把最终回答投递到
-「该 session 已绑定的聊天」。本仓库的 web session 通常是未绑定的，
-所以定时任务里由 agent 显式调用本脚本，走 dsh-im 的 HTTP 投递接口。
+为什么要这个脚本：DSH 定时任务发起的 turn，投递通道未必是用户想要的
+聊天；本脚本用 .env 里指定的机器人（TG_BOT_TOKEN / TG_CHAT_ID）直接发，
+不依赖 dsh-im 的会话绑定。
 
 用法：
     python scripts/notify.py --text "分析结果..."
@@ -19,17 +19,20 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# 来自 ~/.dsh/integrations/dsh-telegram/config.json 与 workspaces.json
-BOT_ID = "telegram_2e72a4e65d7f40243e2bf33d"
-TARGET_ID = "tgt_f7b576cef89deb0b"
-CHAT_ID = "1111222362"
-TOKEN = "8593904079:AAHbD0Xk_umOFuWtQnydOxC3GRQ1St204I0"
+# 所有投递凭据与路由标识从 .env 读取（.env 已 gitignore，禁止入库）。
+# 缺任一变量直接报错，避免静默用硬编码值或错误 token 发出去。
+from dotenv import load_dotenv
 
-WEB_URL = os.getenv("DSH_WEB_URL") or "http://127.0.0.1:50924"
+_ENV_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+load_dotenv(_ENV_FILE)
+
+CHAT_ID = os.getenv("TG_CHAT_ID")
+TOKEN = os.getenv("TG_BOT_TOKEN")
+
 MAX_TEXT = 3800  # Telegram 单条上限 4096，留余量
 
 # 企业微信群机器人（webhook）
-WECOM_KEY = os.getenv("WECOM_KEY") or "e829f347-f2c6-41fe-9f34-29f6a5cb5605"
+WECOM_KEY = os.getenv("WECOM_KEY")
 WECOM_SEND_URL = f"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={WECOM_KEY}"
 # 企微 markdown 单条上限 4096 字节、text 单条上限 2048 字节（都是字节不是字符）
 WECOM_MAX_BYTES_MARKDOWN = 3900
@@ -40,34 +43,60 @@ WECOM_MAX_IMAGE_BYTES = 1_900_000
 WECOM_SEND_INTERVAL = 3.2
 
 
-def send_via_dsh_im(text, fmt="markdown"):
-    """首选：dsh-im 的主动投递接口。"""
+def send_via_bot_api(text, fmt="plain"):
+    """直接打 Telegram Bot API（唯一 Telegram 文字通道）。
+
+    fmt="markdown" 时走 sendRichMessage（服务端解析 Markdown，引用块/粗体
+    都能渲染）；失败或不支持则退回纯文本 sendMessage。
+    纯文本用 sendMessage，不需要任何 parse_mode。
+    """
     import requests
 
+    base = f"https://api.telegram.org/bot{TOKEN}"
+
+    if fmt == "markdown":
+        # rich_message 只收 markdown 源码；行首 > 保持原样交由服务端解析
+        resp = requests.post(
+            f"{base}/sendRichMessage",
+            json={"chat_id": CHAT_ID, "rich_message": {"markdown": text}},
+            timeout=30,
+        )
+        try:
+            if resp.ok and resp.json().get("ok"):
+                return True, resp.text[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        # 富文本失败 → 纯文本兜底（不丢消息）
+        detail_rich = resp.text[:160]
+
+        resp2 = requests.post(
+            f"{base}/sendMessage",
+            json={"chat_id": CHAT_ID, "text": text,
+                  "disable_web_page_preview": True},
+            timeout=30,
+        )
+        try:
+            ok = resp2.ok and resp2.json().get("ok")
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            return True, f"rich 失败已退回纯文本: {detail_rich}"
+        return False, f"rich: {detail_rich} | plain: {resp2.text[:160]}"
+
     resp = requests.post(
-        f"{WEB_URL.rstrip('/')}/api/dsh-im/delivery/messages",
-        json={"botId": BOT_ID, "targetId": TARGET_ID, "text": text, "format": fmt},
+        f"{base}/sendMessage",
+        json={"chat_id": CHAT_ID, "text": text,
+              "disable_web_page_preview": True},
         timeout=30,
     )
-    if resp.ok:
-        return True, resp.text[:200]
-    return False, f"HTTP {resp.status_code}: {resp.text[:200]}"
-
-
-def send_via_bot_api(text):
-    """兜底：直接打 Telegram Bot API。"""
-    import requests
-
-    resp = requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        json={"chat_id": CHAT_ID, "text": text, "disable_web_page_preview": True},
-        timeout=30,
-    )
-    ok = resp.ok and resp.json().get("ok")
+    try:
+        ok = resp.ok and resp.json().get("ok")
+    except Exception:  # noqa: BLE001
+        ok = False
     return bool(ok), resp.text[:200]
 
 
-def send_text(text):
+def send_text(text, fmt="markdown"):
     text = (text or "").strip()
     if not text:
         return False, "内容为空"
@@ -84,9 +113,7 @@ def send_text(text):
         text = text[cut:].lstrip("\n")
     for i, chunk in enumerate(chunks, 1):
         prefix = f"({i}/{len(chunks)})\n" if len(chunks) > 1 else ""
-        ok, detail = send_via_dsh_im(prefix + chunk)
-        if not ok:
-            ok, detail = send_via_bot_api(prefix + chunk)
+        ok, detail = send_via_bot_api(prefix + chunk, fmt)
         if not ok:
             return False, detail
     return True, f"已发送 {len(chunks)} 条"
@@ -281,9 +308,7 @@ def main(argv=None):
     # ping 走 plain，避免 markdown 解析报错
     if args.ping:
         if args.channel in ("both", "telegram"):
-            ok, detail = send_via_dsh_im(text, "plain")
-            if not ok:
-                ok, detail = send_via_bot_api(text)
+            ok, detail = send_via_bot_api(text)
             result["telegram"] = {"ok": ok, "detail": detail}
         if args.channel in ("both", "wecom"):
             ok, detail = send_wecom_text(text, "plain")
@@ -291,7 +316,7 @@ def main(argv=None):
     else:
         if text:
             if args.channel in ("both", "telegram"):
-                ok, detail = send_text(text)
+                ok, detail = send_text(text, args.format)
                 result["telegram"] = {"ok": ok, "detail": detail}
             if args.channel in ("both", "wecom"):
                 ok, detail = send_wecom_text(text, args.format)
