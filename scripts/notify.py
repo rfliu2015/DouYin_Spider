@@ -250,31 +250,55 @@ def send_wecom_images(paths, caption=""):
 
 
 def send_images(paths, caption=""):
-    """图片走 Bot API：dsh-im 的 HTTP 投递接口只收文字。"""
+    """图片走 Bot API：一个作品的多张图合成**一条**媒体组消息。
+
+    以前用循环 sendPhoto，N 张图就是 N 条消息，刷屏且 caption 只挂在首图。
+    现在改用 sendMediaGroup：把最多 10 张放进同一条，caption 挂在首图。
+    超过 10 张自动分组（Telegram 单组上限 10）。
+
+    返回结构不变 (sent, errors)，调用方无需改动。
+    """
     import requests
 
+    valid = [p for p in paths if os.path.exists(p)]
+    errors = [f"{p} 不存在" for p in paths if not os.path.exists(p)]
+    if not valid:
+        return [], errors
+
+    # sendMediaGroup 的 caption 上限是 1024 字符（不是 4096）
+    cap = (caption or "").strip()[:1024]
     sent = []
-    errors = []
-    for idx, p in enumerate(paths):
-        if not os.path.exists(p):
-            errors.append(f"{p} 不存在")
-            continue
-        cap = caption if (idx == 0 and caption) else ""
+
+    for start in range(0, len(valid), 10):
+        batch = valid[start:start + 10]
+        media, files, handles = [], {}, []
+        for idx, p in enumerate(batch):
+            key = f"file{idx}"
+            item = {"type": "photo", "media": f"attach://{key}"}
+            if idx == 0 and cap:
+                item["caption"] = cap
+            media.append(item)
         try:
-            with open(p, "rb") as f:
-                resp = requests.post(
-                    f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
-                    data={"chat_id": CHAT_ID, "caption": cap[:1000]},
-                    files={"photo": f},
-                    timeout=60,
-                )
+            for idx, p in enumerate(batch):
+                h = open(p, "rb")
+                handles.append(h)
+                files[f"file{idx}"] = h
+            resp = requests.post(
+                f"https://api.telegram.org/bot{TOKEN}/sendMediaGroup",
+                data={"chat_id": CHAT_ID, "media": json.dumps(media, ensure_ascii=False)},
+                files=files,
+                timeout=120,
+            )
             data = resp.json() if resp.ok else {}
             if data.get("ok"):
-                sent.append(p)
+                sent.extend(batch)
             else:
-                errors.append(f"{os.path.basename(p)}: {resp.text[:120]}")
+                errors.append(f"媒体组({len(batch)}张)发送失败: {resp.text[:160]}")
         except Exception as e:  # noqa: BLE001
-            errors.append(f"{os.path.basename(p)}: {e}")
+            errors.append(f"媒体组({len(batch)}张)异常: {type(e).__name__}: {e}")
+        finally:
+            for h in handles:
+                h.close()
     return sent, errors
 
 

@@ -248,7 +248,9 @@ def main(argv=None):
             from scripts.notify import send_images, send_wecom_images
 
             for meta in results:
-                caption = f"{meta['created_at']} {meta['desc']}".strip()
+                # caption 必须带博主名：群里多个机器人混发，没有名字分不清是谁
+                author = meta.get("author") or "擒牛正哥"
+                caption = f"{author} {meta['created_at']} {meta['desc']}".strip()
                 sent, errs = send_images(meta["images"], caption)
                 meta["telegram_sent"] = len(sent)
                 if errs:
