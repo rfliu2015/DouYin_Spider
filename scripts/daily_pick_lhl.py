@@ -35,26 +35,20 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from dyspider import authors as _authors  # noqa: E402
+from dyspider import feed as _feed  # noqa: E402
+from dyspider import state as _state  # noqa: E402
 
 # 博主身份只在 config/authors.json 维护：本脚本只留「名字」选择器，
 # douyin_id / sec_uid 从那里读。新增/更换固定博主只改 authors.json，不动这里。
 AUTHOR_NAME = "挽留"
 
-
-def load_author(name):
-    """按名字读 config/authors.json 里的一条博主信息。"""
-    path = os.path.join(ROOT, "config", "authors.json")
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    if name not in data:
-        raise KeyError(f"config/authors.json 里没有博主「{name}」，请补上 sec_uid")
-    return data[name]
-
-
-_A = load_author(AUTHOR_NAME)
+_A = _authors.load(AUTHOR_NAME)
 SEC_UID = _A["sec_uid"]
 TARGET_URL = f"https://www.douyin.com/user/{SEC_UID}"
-DOUYIN_ID = _A["douyin_id"]
+DOUYIN_ID = _A.get("douyin_id") or ""
 
 OUT_ROOT = os.path.join(ROOT, "datas", "daily", "lhl")
 STATE_PATH = os.path.join(OUT_ROOT, "state.json")
@@ -68,69 +62,22 @@ def log(msg):
 
 
 def load_state():
-    if not os.path.exists(STATE_PATH):
-        return {"sent": []}
-    try:
-        with open(STATE_PATH, encoding="utf-8") as f:
-            data = json.load(f)
-        data.setdefault("sent", [])
-        return data
-    except Exception as e:  # noqa: BLE001
-        log(f"state.json 读取失败，按空处理: {e}")
-        return {"sent": []}
+    return _state.load(STATE_PATH, key="sent")
 
 
 def save_state(state):
-    os.makedirs(OUT_ROOT, exist_ok=True)
-    state["sent"] = state["sent"][-200:]
-    tmp = STATE_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, STATE_PATH)
+    _state.save(STATE_PATH, state, key="sent")
 
 
 def fetch_works(pages=3):
-    from utils.common_util import load_env
-    from dy_apis.douyin_api import DouyinAPI
-
-    auth = load_env()
-    works, cursor = [], "0"
-    for _ in range(pages):
-        res = DouyinAPI.get_user_work_info(auth, TARGET_URL, cursor)
-        if res.get("status_code") not in (0, None):
-            log(f"接口异常 status_code={res.get('status_code')} msg={res.get('status_msg')}")
-            break
-        batch = res.get("aweme_list") or []
-        works.extend(batch)
-        if res.get("has_more") != 1:
-            break
-        cursor = str(res.get("max_cursor"))
-        time.sleep(1.0)
-    return works
+    """拉作者最近几页作品。"""
+    return _feed.fetch_works(TARGET_URL, pages, with_auth=False,
+                             verbose="异常")
 
 
 def download_image(url_list, dest):
-    import io
-    import requests
-    from PIL import Image
-
-    for cand in url_list:
-        try:
-            resp = requests.get(
-                cand,
-                headers={"User-Agent": UA, "Referer": "https://www.douyin.com/"},
-                timeout=30,
-            )
-            if not (resp.ok and len(resp.content) > 2048):
-                continue
-            with Image.open(io.BytesIO(resp.content)) as im:
-                if im.mode not in ("RGB", "L"):
-                    im = im.convert("RGB")
-                im.save(dest, "JPEG", quality=92)
-            return True
-        except Exception:  # noqa: BLE001
-            continue
-    return False
+    """下载并统一转成真正的 JPEG（CDN 实际返回 webp，必须解码重编码）。"""
+    return _feed.download_image(url_list, dest, ua=UA)
 
 
 def main(argv=None):
