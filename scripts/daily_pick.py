@@ -35,7 +35,6 @@ sys.path.insert(0, ROOT)
 from dyspider import authors as _authors  # noqa: E402
 from dyspider import collect as _collect  # noqa: E402
 from dyspider import feed as _feed  # noqa: E402
-from dyspider import state as _state  # noqa: E402
 
 # 博主身份只在 config/authors.json 维护：本脚本只留「名字」选择器，
 # sec_uid 等信息从那里读。新增/更换固定博主只改 authors.json，不动这里。
@@ -48,31 +47,9 @@ TARGET_URL = f"https://www.douyin.com/user/{TARGET_SEC_UID}"
 OUT_ROOT = os.path.join(ROOT, "datas", "daily")
 STATE_PATH = os.path.join(OUT_ROOT, "state.json")
 
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-
 
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
-
-
-def load_state():
-    return _state.load(STATE_PATH, key="pushed")
-
-
-def save_state(state):
-    _state.save(STATE_PATH, state, key="pushed")
-
-
-def fetch_works(pages=3):
-    """拉作者最近几页作品。返回 (auth, works)。"""
-    return _feed.fetch_works(TARGET_URL, pages, with_auth=True,
-                             verbose="返回异常")
-
-
-def download_image(url_list, dest):
-    """下载并统一转成真正的 JPEG（CDN 实际返回 webp，必须解码重编码）。"""
-    return _feed.download_image(url_list, dest, ua=UA)
 
 
 def recent_history(works, days=6, exclude_ids=()):
@@ -125,7 +102,8 @@ def main(argv=None):
     log(f"目标博主 sec_uid={TARGET_SEC_UID}，日期={today}")
 
     try:
-        auth, works = fetch_works(args.pages)
+        auth, works = _feed.fetch_works(TARGET_URL, args.pages,
+                                        with_auth=True, verbose="返回异常")
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": f"抓取失败: {type(e).__name__}: {e}"},
                          ensure_ascii=False))
