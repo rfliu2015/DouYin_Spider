@@ -8,8 +8,10 @@ import os
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "tmp", "算力租赁概念")
+# 本文件在 tmp/oneoff/ 下，向上 3 层才是仓库根
+OUT_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "tmp", "算力租赁概念")
 
 TITLE = "算力租赁概念"
 META = "板块涨跌 -2.86%｜26-08-04 创建，26-12-01 更新｜数据来源：开盘啦"

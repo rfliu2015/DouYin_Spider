@@ -17,7 +17,7 @@ import os
 import akshare as ak
 from pypinyin import lazy_pinyin
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 输出到 skill 目录，与仓库位置无关，因此不需要推导仓库根
 OUT = os.path.join(os.path.expanduser("~"), ".dsh", "skills",
                    "douyin-transcript", "references", "stock-aliases.tsv")
 
