@@ -70,8 +70,8 @@ def save_json(path, data):
     _im.save_json(path, data)
 
 
-def format_messages(group_label, messages, nicknames=None):
-    return _im.format_messages(group_label, messages, nicknames)
+def format_messages(group_label, messages, nicknames=None, titles=None):
+    return _im.format_messages(group_label, messages, nicknames, titles)
 
 
 def ensure_images(message):
@@ -120,6 +120,34 @@ def _resolve_nicknames(groups):
         save_json(NICKNAMES_PATH, cache)
         log(f"查到 {len(found)} 个昵称，已缓存")
     return cache
+
+
+def _resolve_titles(messages):
+    """对本批消息的文字内容调 LLM 提炼小标题，返回 ``{段序号: 标题}``。
+
+    段序号与 dyspider.im.format_messages 的分段一致：图片归到前一条文字，
+    只有文字消息参与 LLM 提炼。失败返回 {}，渲染回退「时间 [昵称]」格式。
+    """
+    texts = []
+    for m in messages:
+        if m.get("kind") == "image":
+            continue
+        t = " ".join((m.get("text") or "").split())
+        if t:
+            texts.append(t[:600])
+    if not texts:
+        return {}
+    try:
+        from dy_apis.msg_title import summarize_titles
+        titles = summarize_titles(texts)
+    except Exception as e:  # noqa: BLE001
+        log(f"标题提炼不可用，回退时间格式: {type(e).__name__}: {e}")
+        return {}
+    if titles:
+        log(f"LLM 提炼 {len(titles)} 个小标题")
+    else:
+        log("标题提炼未返回，回退时间格式")
+    return titles
 
 
 def main(argv=None):
@@ -201,7 +229,9 @@ def main(argv=None):
     sent_ok = True
     detail = None
     for t in pending:
-        body = format_messages(t["label"], t["fresh"], nicknames)
+        # 对本批文字提炼内容小标题（LLM 失败回退时间格式）
+        titles = _resolve_titles(t["fresh"])
+        body = format_messages(t["label"], t["fresh"], nicknames, titles)
         if args.dry_run:
             print("-" * 60)
             print(body)

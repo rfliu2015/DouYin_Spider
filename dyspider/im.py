@@ -128,14 +128,63 @@ def merge_messages(existing, incoming):
     return merged, added
 
 
-def format_messages(group_label, messages, nicknames=None):
+def format_messages(group_label, messages, nicknames=None, titles=None):
     """把一批消息渲染成企微 markdown。图片消息只留占位，由图片通道另发。
 
     :param nicknames: ``{sec_uid: nickname}`` 映射，由调用方查出传入。
         命中则显示昵称，否则回退 ``uid<数字>``，再否则显示「我」。
+    :param titles: ``{段序号: 标题}``（LLM 提炼的内容小标题）。传入时按
+        「小标题 + 正文 + 附图」分段渲染；空时保持原「时间 [昵称]」格式——
+        这是 LLM 失败时的兜底。
     """
     nicknames = nicknames or {}
     lines = [f"### 📩 {group_label}", ""]
+
+    if titles:
+        # 内容分段模式：图片归到紧邻它前面的文字段
+        segs = []
+        for m in messages:
+            if m.get("kind") == "image":
+                if segs:
+                    segs[-1]["imgs"] += 1
+                else:
+                    segs.append({"who": "", "t": "", "text": "", "imgs": 1})
+                continue
+            t = m.get("time", "")[5:16]
+            text = " ".join((m.get("text") or "").split())
+            if len(text) > MAX_TEXT_CHARS:
+                text = text[:MAX_TEXT_CHARS] + "…（已截断，完整内容见本地）"
+            if m.get("is_self"):
+                who = "我"
+            else:
+                nick = nicknames.get(m.get("sender_sec_uid") or "") or ""
+                who = nick or f"uid{m.get('sender_uid')}"
+            segs.append({"who": who, "t": t, "text": text, "imgs": 0})
+
+        # titles 的 key 是「第几条文字消息」，与上面的 text 段一一对应；
+        # 开头若有无文字的纯图段，不消耗标题序号，避免错位。
+        text_idx = -1
+        for i, s in enumerate(segs):
+            if s["text"]:
+                text_idx += 1
+            title = titles.get(text_idx) if s["text"] else None
+            if title:
+                head = f"**{i + 1}. {title}**"
+            elif s["text"]:
+                head = f"**{i + 1}. {s['t']} {s['who']}**"
+            else:
+                head = f"**{i + 1}. 附图**"
+            lines.append(head)
+            lines.append("")
+            if s["text"]:
+                lines.append(f"> {s['text']}")
+                lines.append("")
+            if s["imgs"]:
+                lines.append(f"> 📎 附图 {s['imgs']} 张")
+                lines.append("")
+        return "\n".join(lines).strip()
+
+    # 兜底模式：原「时间 [昵称]」逐条格式
     for m in messages:
         t = m.get("time", "")[5:16]          # 12-03 08:31
         kind = m.get("kind", "")
