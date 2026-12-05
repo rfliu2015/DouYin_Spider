@@ -373,17 +373,29 @@ def decrypt_image(raw: bytes, skey_hex: str) -> bytes:
     raise ValueError("图片解密失败：skey 与密文不匹配")
 
 
-def download_image(obj: dict, *, timeout: float = 60.0) -> bytes:
+def download_image(obj: dict, *, timeout: float = 60.0,
+                   preferred_tier: str | None = None) -> bytes:
     """下载并解密一条图片消息，返回可直接写盘的图片字节。
 
     按 ``IMAGE_URL_TIERS`` 从原图往下回退：原图取不到才降级，
     因为企微单图上限 2MB，大图后续由推送层压缩。
+
+    :param preferred_tier: 指定只取某一档（如 ``large_url_list``）。
+        抖音 IM 的原图常是 HEIC、降级档位是 WEBP，调用方可在原图
+        解不开时指定降级档位重取；传 ``None`` 走完整回退链。
     """
     import urllib.request
 
     skey = ((obj.get("resource_url") or {}).get("skey") or "")
     last_err = None
-    for _tier, url in image_urls(obj).items():
+    urls = image_urls(obj)
+    if preferred_tier:
+        picked = {preferred_tier: urls[preferred_tier]} if preferred_tier in urls else {}
+        if not picked:
+            raise RuntimeError(f"该消息没有 {preferred_tier} 档位")
+    else:
+        picked = urls
+    for _tier, url in picked.items():
         try:
             req = urllib.request.Request(url, headers={
                 "Referer": "https://www.douyin.com/",

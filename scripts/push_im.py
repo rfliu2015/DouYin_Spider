@@ -45,10 +45,14 @@ STATE_PATH = os.path.join(IM_ROOT, "push_state.json")
 NAMES_PATH = os.path.join(IM_ROOT, "group_names.json")
 #: 图片下载缓存目录，按 message_id 命名，重复跑不重复下载
 MEDIA_DIR = os.path.join(IM_ROOT, "media")
+#: 发言人昵称缓存：{sec_uid: nickname}。只对发言过的人查一次，缓存复用。
+NICKNAMES_PATH = os.path.join(IM_ROOT, "nicknames.json")
 
 #: 不推送的消息类型。sync 是服务端后台同步（本来就没正文），
 #: emoji 是群里刷屏的大表情，两者推到企微都是噪音。
-SKIP_KINDS = {"sync", "emoji"}
+#: system 是入群/系统提示（如「加入了群聊，新成员可查看历史消息」，
+#: awe_type=100140），推到企微纯属噪音。
+SKIP_KINDS = {"sync", "emoji", "system"}
 
 #: 单条正文上限（字符）。长文推送时截断并标注，完整内容仍在本地 json 里。
 MAX_TEXT_CHARS = 1200
@@ -66,12 +70,56 @@ def save_json(path, data):
     _im.save_json(path, data)
 
 
-def format_messages(group_label, messages):
-    return _im.format_messages(group_label, messages)
+def format_messages(group_label, messages, nicknames=None):
+    return _im.format_messages(group_label, messages, nicknames)
 
 
 def ensure_images(message):
     return _im.ensure_images(message, MEDIA_DIR)
+
+
+def _resolve_nicknames(groups):
+    """对这批新消息里出现、且本地未缓存的发言人批量查昵称。
+
+    只读不写 datas/ 的水位/消息；nicknames.json 是独立缓存，
+    查不到（风控/接口异常）就跳过，推送回退 uid，不影响主流程。
+    返回 {sec_uid: nickname}（含已缓存 + 本次新查到的）。
+    """
+    cache = load_json(NICKNAMES_PATH, {})
+    if not isinstance(cache, dict):
+        cache = {}
+
+    # 收集所有待推消息里出现过的发言人 sec_uid
+    wanted = set()
+    for t in groups:
+        for m in t["fresh"]:
+            if m.get("is_self"):
+                continue
+            sec = m.get("sender_sec_uid") or ""
+            if sec and sec not in cache:
+                wanted.add(sec)
+    if not wanted:
+        log(f"昵称缓存命中 {len(cache)}，本轮无新发言人")
+        return cache
+
+    log(f"查询 {len(wanted)} 个新发言人昵称…")
+    # 凭据失败/网络异常都不能阻断推送
+    auth = None
+    try:
+        import dy_apis.douyin_api  # 先加载，避免循环导入
+        from utils.common_util import load_env
+        from dy_apis.im_nickname import query_nicknames
+        auth = load_env()
+        found = query_nicknames(auth, sorted(wanted))
+    except Exception as e:  # noqa: BLE001
+        log(f"昵称查询不可用，回退 uid: {type(e).__name__}: {e}")
+        found = {}
+
+    if found:
+        cache.update(found)
+        save_json(NICKNAMES_PATH, cache)
+        log(f"查到 {len(found)} 个昵称，已缓存")
+    return cache
 
 
 def main(argv=None):
@@ -147,10 +195,13 @@ def main(argv=None):
         print(json.dumps(out, ensure_ascii=False))
         return 0
 
+    # 只对这批新消息里的新发言人查昵称（懒加载 + 缓存）
+    nicknames = _resolve_nicknames(pending)
+
     sent_ok = True
     detail = None
     for t in pending:
-        body = format_messages(t["label"], t["fresh"])
+        body = format_messages(t["label"], t["fresh"], nicknames)
         if args.dry_run:
             print("-" * 60)
             print(body)
