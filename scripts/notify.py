@@ -51,6 +51,8 @@ def main(argv=None):
     ap.add_argument("--image", action="append", default=None,
                     help="附带图片路径（可多次），只有 wecom 支持")
     ap.add_argument("--caption", default="", help="图片前的说明文字")
+    ap.add_argument("--banner", default=None,
+                    help="正文之前单独发一条隔断消息（用于区分不同博主）")
     args = ap.parse_args(argv)
 
     if args.ping:
@@ -64,6 +66,20 @@ def main(argv=None):
         text = args.text or ""
 
     result = {}
+
+    # 隔断消息：单独一条，先于正文发出。
+    # 为什么单独发而不是拼在正文开头：拼进去会跟正文连成一条，
+    # 多个博主的稿子前后脚到达时仍然分不清边界；单独一条才有"分隔线"效果。
+    # 发送失败不阻断正文——隔断是辅助信息，正文才是主体。
+    if args.banner:
+        banner_text = args.banner.strip()
+        if banner_text:
+            if args.channel in ("both", "telegram"):
+                ok, detail = send_via_bot_api(banner_text, "plain")
+                result["telegram_banner"] = {"ok": ok, "detail": detail}
+            if args.channel in ("both", "wecom"):
+                ok, detail = send_wecom_text(banner_text, "plain")
+                result["wecom_banner"] = {"ok": ok, "detail": detail}
 
     # ping 走 plain，避免 markdown 解析报错
     if args.ping:
@@ -92,7 +108,11 @@ def main(argv=None):
     if not result:
         result = {"error": "无可投递内容"}
 
-    ok = all(bool(v.get("ok")) for v in result.values()) and "error" not in result
+    # 隔断消息失败不算整体失败：正文发出去才是目的。
+    # 但它的失败仍留在 result 里，方便排查。
+    main_keys = [k for k in result if not k.endswith("_banner")]
+    ok = (all(bool(result[k].get("ok")) for k in main_keys)
+          and "error" not in result)
     print(json.dumps({"ok": ok, "result": result}, ensure_ascii=False))
     return 0 if ok else 1
 
