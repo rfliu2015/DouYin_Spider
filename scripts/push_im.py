@@ -157,9 +157,13 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="只打印不发")
     ap.add_argument("--bootstrap", action="store_true",
                     help="把现有消息全部标为已推，不发送（首次接入时用）")
-    ap.add_argument("--channel", choices=["wecom", "telegram", "both"],
-                    default="wecom", help="投递通道，默认企业微信")
+    ap.add_argument("--channel", action="append",
+                    choices=["wecom", "telegram"],
+                    default=None,
+                    help="投递渠道，可重复传以同时发多个；默认 wecom。"
+                         "图片只走 wecom；无 both（指代不明，用重复参数代替）")
     args = ap.parse_args(argv)
+    channels = set(args.channel or ["wecom"])
 
     out = {"ok": False, "pushed": 0, "skipped": 0, "groups": 0,
            "images": 0, "wecom": None}
@@ -241,7 +245,7 @@ def main(argv=None):
             continue
 
         # 先发文字，再发图。文字失败就不发图，避免只剩一半。
-        ok, detail = send(body, args.channel)
+        ok, detail = send(body, channels)
         if not ok:
             sent_ok = False
             log(f"{t['label']} 文字推送失败: {detail}")
@@ -249,7 +253,7 @@ def main(argv=None):
 
         img_msgs = [m for m in t["fresh"] if m.get("kind") == "image"]
         img_sent = 0
-        if img_msgs and args.channel in ("wecom", "both"):
+        if img_msgs and "wecom" in channels:
             paths = []
             for m in img_msgs:
                 paths.extend(ensure_images(m))
@@ -275,24 +279,27 @@ def main(argv=None):
     else:
         out["ok"] = sent_ok
         out["wecom"] = {"ok": sent_ok, "detail": detail}
-    if args.channel != "wecom":
-        out["channel"] = args.channel
+    if channels != {"wecom"}:
+        out["channel"] = sorted(channels)
     print(json.dumps(out, ensure_ascii=False))
     return 0 if out["ok"] else 1
 
 
-def send(text, channel):
-    """复用 notify.py 的投递函数，避免重复实现企微/Telegram 细节。"""
+def send(text, channels):
+    """复用 notify.py 的投递函数，避免重复实现企微/Telegram 细节。
+
+    channels 是 set，可含 wecom / telegram；任一失败即返回失败并带出详情。
+    """
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     from notify import send_text, send_wecom_text
 
     results = []
-    if channel in ("wecom", "both"):
+    if "wecom" in channels:
         ok, detail = send_wecom_text(text, "markdown")
         results.append(ok)
         if not ok:
             return False, detail
-    if channel in ("telegram", "both"):
+    if "telegram" in channels:
         ok, detail = send_text(text, "markdown")
         results.append(ok)
         if not ok:

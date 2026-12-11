@@ -7,13 +7,12 @@
     输出/去重状态独立在 datas/daily/lhl/，
     不和擒牛正哥的 12:10 任务互相污染。
   - **本脚本不记 state**。「已发送」标记由 lhb-table skill 在表格发到
-    Telegram 成功之后调用 `--mark-sent` 完成——避免发图失败却误记已推送。
-  - 默认不投递图片；表格由 agent 读图整理后经 notify.py 发送。
+    目标渠道成功之后调用 `--mark-sent` 完成——避免发送失败却误记已推送。
+  - 默认不投递图片；图片与表格正文由 agent 整理后经 notify.py 以邮件内嵌方式一起发送。
 
 用法：
     python scripts/daily_pick_lhl.py                # 当天（Asia/Shanghai）
     python scripts/daily_pick_lhl.py --date 2026-11-27
-    python scripts/daily_pick_lhl.py --send-images  # 把原图先发到 Telegram（一般不需要）
     python scripts/daily_pick_lhl.py --mark-sent <aweme_id> [<aweme_id> ...]
 
 输出：stdout 最后一行 JSON 摘要：
@@ -75,8 +74,6 @@ def main(argv=None):
     ap.add_argument("--pages", type=int, default=3, help="最多翻几页")
     ap.add_argument("--mark-sent", nargs="+", metavar="AWEME_ID",
                     help="把这些 aweme_id 标记为已发送（表格推送成功后调用）")
-    ap.add_argument("--send-images", action="store_true",
-                    help="把原图先发到 Telegram（一般不需要，表格才是交付物）")
     args = ap.parse_args(argv)
 
     profile = build_profile()
@@ -106,17 +103,7 @@ def main(argv=None):
 
     results = _collect.collect(works, profile, today=today)
 
-    if args.send_images and results:
-        try:
-            from scripts.notify import send_images
-            for meta in results:
-                sent_n, errs = send_images(meta["images"],
-                                           f"{meta['created_at']} {meta['desc']}".strip())
-                meta["images_sent"] = sent_n
-                if errs:
-                    log(f"  图片投递告警: {errs}")
-        except Exception as e:  # noqa: BLE001
-            log(f"  图片投递失败: {e}")
+    # 图片与正文统一由下游 notify.py 以邮件内嵌方式一次发出，采集阶段不发图。
 
     out = {
         "ok": True,

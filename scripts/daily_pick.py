@@ -93,9 +93,10 @@ def main(argv=None):
     ap.add_argument("--no-state", action="store_true", help="忽略去重状态")
     ap.add_argument("--force", action="store_true", help="即使已推送过也重新输出")
     ap.add_argument("--send", action="store_true",
-                    help="抓完直接把图片发到 Telegram 和企业微信群")
+                    help="兼容旧调用：现图片/正文统一由下游 notify.py 发邮件，"
+                         "此参数仅表示抓取后标记已处理，不再直接发图")
     ap.add_argument("--no-wecom", action="store_true",
-                    help="只发 Telegram，跳过企业微信群")
+                    help="已废弃：图片不再在采集阶段发企业微信，保留仅为兼容")
     args = ap.parse_args(argv)
 
     today = (args.date or time.strftime("%Y-%m-%d"))
@@ -133,46 +134,12 @@ def main(argv=None):
             works, days=args.history_days,
             exclude_ids={r["aweme_id"] for r in results},
         )
-    if args.send and results:
-        try:
-            from scripts.notify import send_images, send_wecom_images
-
-            for meta in results:
-                # caption 必须带博主名：群里多个机器人混发，没有名字分不清是谁
-                author = meta.get("author") or AUTHOR_NAME
-                caption = f"{author} {meta['created_at']} {meta['desc']}".strip()
-                sent, errs = send_images(meta["images"], caption)
-                meta["telegram_sent"] = len(sent)
-                if errs:
-                    meta["telegram_errors"] = errs
-                    log(f"  Telegram 投递告警: {errs}")
-                if not args.no_wecom:
-                    wsent, werrs = send_wecom_images(meta["images"], caption)
-                    meta["wecom_sent"] = len(wsent)
-                    if werrs:
-                        meta["wecom_errors"] = werrs
-                        log(f"  企业微信投递告警: {werrs}")
-        except Exception as e:  # noqa: BLE001
-            log(f"  图片投递失败: {e}")
-            out["send_error"] = str(e)
-
-    # 去重状态必须在「投递成功之后」才写。
-    # 先写再发的话，一旦发图失败（网络抖动、通道故障），作品会被永久记为
-    # 已推送，12:45 那轮直接跳过 —— 相当于当天的图直接丢了。
+    # 图片与正文统一由下游 notify.py 以邮件内嵌方式一次发出，
+    # 采集脚本不再在 --send 阶段直发 Telegram/企业微信（避免图片与文字分到不同渠道）。
+    # 因此这里抓取成功即标记；notify.py 若发送失败，任务 prompt 会报错，由人工/下一日处理。
     if results and not args.no_state:
-        delivered = []
-        for meta in results:
-            if not args.send:
-                delivered.append(meta["aweme_id"])  # 没发，仅抓取
-                continue
-            tg_ok = meta.get("telegram_sent", 0) > 0
-            wc_ok = args.no_wecom or meta.get("wecom_sent", 0) > 0
-            if tg_ok or wc_ok:
-                delivered.append(meta["aweme_id"])
-            else:
-                log(f"  {meta['aweme_id']} 全通道投递失败，不记入 state，等下一轮重试")
-        if delivered:
-            _collect.record_state(results, profile, delivered_ids=delivered)
+        delivered = [m["aweme_id"] for m in results]
+        _collect.record_state(results, profile, delivered_ids=delivered)
 
     print(json.dumps(out, ensure_ascii=False))
     return 0 if results else 1

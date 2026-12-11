@@ -1,21 +1,25 @@
 #!/usr/bin/env python
 # coding=utf-8
-"""把文字/图片投递到 Telegram 与企业微信群（CLI）。
+"""把文字/图片投递到 Telegram / 企业微信 / 邮箱（CLI）。
 
-实现已下沉到 :mod:`dyspider.delivery`；本文件保留：
-  1. CLI 入口——定时任务按 ``python scripts/notify.py --text "..."`` 直调，
-     路径和参数不能变；
-  2. 名字转出——``scripts/daily_pick.py`` 等仍写 ``from scripts.notify import
-     send_images``，这些名字继续可用。
+实现已下沉到 :mod:`dyspider.delivery`；本文件保留 CLI 入口——定时任务按
+``python scripts/notify.py --text "..."`` 直调，路径和参数不能变。
+本 CLI 用到的投递函数从 delivery 导入；push_im.py 也从这里转出 send_text /
+send_wecom_text / send_wecom_images。其余未用的名字不再转出。
 
-凭据来自 .env（已 gitignore）：TG_BOT_TOKEN / TG_CHAT_ID / WECOM_KEY。
+凭据来自 .env（已 gitignore）与 config/email.json：
+    TG_BOT_TOKEN / TG_CHAT_ID / WECOM_KEY；邮件配置见 config/email.json。
 
-用法：
-    python scripts/notify.py --text "分析结果..."
-    python scripts/notify.py --file out.md
-    python scripts/notify.py --stdin
-    python scripts/notify.py --ping
-    python scripts/notify.py --channel wecom --text "..."   # 只发企业微信
+渠道选择（--channel）：
+    **``--channel`` 可重复传，表示同时投递多个渠道**；不再有 ``both`` 这种
+    指代不明的取值。例：
+
+        python scripts/notify.py --text "分析结果..."
+        python scripts/notify.py --file out.md --channel email
+        python scripts/notify.py --file out.md --channel telegram --channel email
+        python scripts/notify.py --channel wecom --text "..."   # 只发企业微信
+
+    未指定时默认 ``email``（不再隐含第二个渠道）。
 """
 import argparse
 import json
@@ -24,36 +28,56 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from dyspider.delivery import (  # noqa: E402,F401  (转出给既有 import 用)
-    MAX_TEXT,
-    WECOM_MAX_BYTES_MARKDOWN,
-    WECOM_MAX_BYTES_TEXT,
-    WECOM_MAX_IMAGE_BYTES,
-    WECOM_SEND_INTERVAL,
-    send_images,
+from dyspider.delivery import (  # noqa: E402  (send_* 供本 CLI 与 push_im.py 转出用)
     send_text,
     send_via_bot_api,
     send_wecom_images,
     send_wecom_text,
+    send_email,
+    send_email_with_images,
+    send_email_file_with_images,
 )
+
+CHANNEL_CHOICES = ("telegram", "wecom", "email")
+
+
+def _send_email(text, fmt, args, subject=None):
+    """--file 时按稿件路径组装主题并附同目录作品图；--text/--stdin 用固定主题。
+
+    图片与正文统一走 email：--file 自动内嵌稿件目录里的图片；
+    --image 显式指定的图片在内嵌邮件里也一并带上。
+    """
+    if args.file:
+        imgs = list(args.image or [])
+        if not imgs:
+            # 未显式 --image 时，用稿件同目录的作品图（采集脚本下载的图片）
+            return send_email_file_with_images(args.file)
+        return send_email_file_with_images(args.file, images=imgs)
+    return send_email_with_images(
+        text, args.image or [], subject=subject or "抖音成稿")
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="投递文字到 Telegram / 企业微信群")
+    ap = argparse.ArgumentParser(description="投递文字到 Telegram / 企业微信 / 邮箱")
     ap.add_argument("--text")
     ap.add_argument("--file")
     ap.add_argument("--stdin", action="store_true")
     ap.add_argument("--ping", action="store_true")
     ap.add_argument("--format", default="markdown", choices=["plain", "markdown"])
-    ap.add_argument("--channel", default="both",
-                    choices=["both", "telegram", "wecom"],
-                    help="投递到哪些渠道，默认两边都发")
+    ap.add_argument("--channel", action="append", choices=CHANNEL_CHOICES,
+                    default=None,
+                    help="投递渠道，可重复传以同时发多个（如 --channel telegram "
+                         "--channel email）；默认 email")
     ap.add_argument("--image", action="append", default=None,
                     help="附带图片路径（可多次），只有 wecom 支持")
     ap.add_argument("--caption", default="", help="图片前的说明文字")
     ap.add_argument("--banner", default=None,
                     help="正文之前单独发一条隔断消息（用于区分不同博主）")
     args = ap.parse_args(argv)
+
+    # 渠道：未指定时默认 email（单值），显式指定时可多个。
+    # set 去重，避免重复传同一个渠道导致重复发送。
+    selected = set(args.channel or ["email"])
 
     if args.ping:
         text = "[连通性测试] notify.py 投递链路正常。"
@@ -74,30 +98,40 @@ def main(argv=None):
     if args.banner:
         banner_text = args.banner.strip()
         if banner_text:
-            if args.channel in ("both", "telegram"):
+            if "telegram" in selected:
                 ok, detail = send_via_bot_api(banner_text, "plain")
                 result["telegram_banner"] = {"ok": ok, "detail": detail}
-            if args.channel in ("both", "wecom"):
+            if "wecom" in selected:
                 ok, detail = send_wecom_text(banner_text, "plain")
                 result["wecom_banner"] = {"ok": ok, "detail": detail}
 
     # ping 走 plain，避免 markdown 解析报错
     if args.ping:
-        if args.channel in ("both", "telegram"):
+        if "telegram" in selected:
             ok, detail = send_via_bot_api(text)
             result["telegram"] = {"ok": ok, "detail": detail}
-        if args.channel in ("both", "wecom"):
+        if "wecom" in selected:
             ok, detail = send_wecom_text(text, "plain")
             result["wecom"] = {"ok": ok, "detail": detail}
+        if "email" in selected:
+            ok, detail = send_email(text, "plain",
+                                    subject="[连通性测试] 邮件投递链路正常")
+            result["email"] = {"ok": ok, "detail": detail}
     else:
         if text:
-            if args.channel in ("both", "telegram"):
+            if "telegram" in selected:
                 ok, detail = send_text(text, args.format)
                 result["telegram"] = {"ok": ok, "detail": detail}
-            if args.channel in ("both", "wecom"):
+            if "wecom" in selected:
                 ok, detail = send_wecom_text(text, args.format)
                 result["wecom"] = {"ok": ok, "detail": detail}
-        if args.image:
+            if "email" in selected:
+                ok, detail = _send_email(text, args.format, args,
+                                         subject="抖音成稿")
+                result["email"] = {"ok": ok, "detail": detail}
+        if args.image and "wecom" in selected:
+            # 图片只发给明确选中的 wecom；email 的图片已在 _send_email 里内嵌，
+            # telegram 单独选中时不额外发图，避免图片与正文分到不同渠道。
             sent, errs = send_wecom_images(args.image, args.caption)
             result["wecom_images"] = {
                 "ok": not errs,

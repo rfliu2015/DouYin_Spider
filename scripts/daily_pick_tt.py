@@ -70,7 +70,9 @@ def main(argv=None):
     ap.add_argument("--date", help="指定日期 YYYY-MM-DD，默认今天")
     ap.add_argument("--slot", default="", help="时间点标记，如 12:10 / 14:50，仅用于日志和输出")
     ap.add_argument("--pages", type=int, default=3, help="最多翻几页")
-    ap.add_argument("--send", action="store_true", help="抓完把图片发到 Telegram（只发 Telegram）")
+    ap.add_argument("--send", action="store_true",
+                    help="兼容旧调用：图片/正文统一由下游 notify.py 发邮件，"
+                         "此参数仅表示抓取后标记已处理，不再直接发图")
     ap.add_argument("--force", action="store_true", help="即使已推送过也重新输出")
     ap.add_argument("--no-state", action="store_true", help="忽略去重状态（调试用）")
     args = ap.parse_args(argv)
@@ -105,38 +107,12 @@ def main(argv=None):
         "out_root": OUT_ROOT,
     }
 
-    sent_total = 0
-    if args.send and results:
-        try:
-            from scripts.notify import send_images
-
-            for meta in results:
-                caption = f"{NICKNAME} {meta['created_at']} {meta['desc']}".strip()
-                sent, errs = send_images(meta["images"], caption)
-                meta["telegram_sent"] = len(sent)
-                sent_total += len(sent)
-                if errs:
-                    meta["telegram_errors"] = errs
-                    log(f"  Telegram 投递告警: {errs}")
-        except Exception as e:  # noqa: BLE001
-            log(f"  Telegram 投递失败: {e}")
-            out["send_error"] = str(e)
-
-    out["telegram_sent_total"] = sent_total
-
-    # 去重状态必须在投递成功之后写：先写会让发图失败的作品被永久跳过。
+    # 图片与正文统一由下游 notify.py 以邮件内嵌方式一次发出，
+    # 采集阶段不再直发 Telegram（避免图片与文字分到不同渠道）。抓取成功即标记。
+    out["telegram_sent_total"] = 0  # 兼容旧字段名，现恒为 0（图片改由邮件发送）
     if results and not args.no_state:
-        delivered = []
-        for meta in results:
-            if not args.send:
-                delivered.append(meta["aweme_id"])  # 仅抓取，未发图
-                continue
-            if meta.get("telegram_sent", 0) > 0:
-                delivered.append(meta["aweme_id"])
-            else:
-                log(f"  {meta['aweme_id']} Telegram 投递失败，不记入 state，等下一轮重试")
-        if delivered:
-            _collect.record_state(results, profile, delivered_ids=delivered)
+        delivered = [m["aweme_id"] for m in results]
+        _collect.record_state(results, profile, delivered_ids=delivered)
 
     print(json.dumps(out, ensure_ascii=False))
     return 0 if results else 1

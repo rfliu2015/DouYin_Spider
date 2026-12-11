@@ -15,6 +15,7 @@
     企微图片   单张 base64 前 ≤ 2MB；image 类型**一条只能一张图**
     企微频率   每个机器人 20 条/分钟
 """
+import json
 import os
 import time
 
@@ -25,6 +26,10 @@ WECOM_MAX_BYTES_MARKDOWN = 3900
 WECOM_MAX_BYTES_TEXT = 1900
 WECOM_MAX_IMAGE_BYTES = 1_900_000
 WECOM_SEND_INTERVAL = 3.2
+
+# 邮件出口：配置在 config/email.json，主题 = 日期(周几) + 午评/收评 + 博主。
+# 与 Telegram/企业微信并存，不删改原有通道。
+EMAIL_CONFIG = os.path.join(ROOT, "config", "email.json")
 
 
 def _load_env():
@@ -185,6 +190,240 @@ def send_images(paths, caption=""):
                 except Exception:  # noqa: BLE001
                     pass
     return sent, errors
+
+
+# ---------------------------------------------------------------- 邮件
+def _email_config():
+    with open(EMAIL_CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    for key in ("smtp_host", "smtp_port", "sender", "auth_code", "recipient"):
+        if not cfg.get(key):
+            raise ValueError(f"config/email.json 缺少 {key}")
+    return cfg
+
+
+def _email_session(path):
+    """从稿件文件名判定 午评 / 收评/复盘。"""
+    base = os.path.basename(path)
+    if "午评" in base:
+        return "午评"
+    if any(k in base for k in ("复盘", "表格", "收评")):
+        return "收评"
+    return "复盘"
+
+
+def _email_author(path):
+    """从作品目录的 meta.json/info.json 读 author；读不到回退『未知博主』。"""
+    work_dir = os.path.dirname(path)
+    for name in ("meta.json", "info.json"):
+        p = os.path.join(work_dir, name)
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    info = json.load(f)
+                author = (info.get("nickname") or info.get("author") or "").strip()
+                if author:
+                    return author
+            except Exception:  # noqa: BLE001
+                pass
+    return "未知博主"
+
+
+def _email_date(path):
+    """优先取 meta.json 的 created_at，否则从目录名里的 YYYY-MM-DD 取。"""
+    import re
+    from datetime import datetime
+
+    work_dir = os.path.dirname(path)
+    for name in ("meta.json", "info.json"):
+        p = os.path.join(work_dir, name)
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    info = json.load(f)
+                m = re.match(r"(\d{4}-\d{2}-\d{2})", str(info.get("created_at") or ""))
+                if m:
+                    return m.group(1)
+            except Exception:  # noqa: BLE001
+                pass
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", os.path.normpath(path).replace("\\", "/"))
+    return m.group(1) if m else datetime.now().strftime("%Y-%m-%d")
+
+
+def email_subject(path):
+    """邮件主题：日期（周几） 午评/收评 - 博主（模板见 config/email.json）。"""
+    from datetime import datetime
+
+    cfg = _email_config()
+    date_str = _email_date(path)
+    try:
+        wd = datetime.strptime(date_str, "%Y-%m-%d").weekday()
+        date_with_weekday = "%s（周%s）" % (date_str, "一二三四五六日"[wd])
+    except Exception:  # noqa: BLE001
+        date_with_weekday = date_str
+    template = cfg.get("subject_template", "{date_with_weekday} {session} - {author}")
+    return template.format(
+        date=date_str,
+        date_with_weekday=date_with_weekday,
+        session=_email_session(path),
+        author=_email_author(path),
+    )
+
+
+def _smtp_send(text, subject, cfg):
+    import smtplib
+    from email.header import Header
+    from email.mime.text import MIMEText
+    from email.utils import formataddr
+
+    text = (text or "").strip()
+    if not text:
+        return False, "内容为空"
+    msg = MIMEText(text, "plain", "utf-8")
+    msg["From"] = formataddr((str(Header("DouYin Spider", "utf-8")), cfg["sender"]))
+    msg["To"] = cfg["recipient"]
+    msg["Subject"] = Header(subject, "utf-8")
+    host, port = cfg["smtp_host"], int(cfg["smtp_port"])
+    try:
+        if cfg.get("smtp_ssl", True):
+            server = smtplib.SMTP_SSL(host, port, timeout=60)
+        else:
+            server = smtplib.SMTP(host, port, timeout=60)
+            server.starttls()
+        with server:
+            server.login(cfg["sender"], cfg["auth_code"])
+            server.sendmail(cfg["sender"], [cfg["recipient"]], msg.as_string())
+        return True, "ok"
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+
+
+def send_email(text, fmt="markdown", subject=None):
+    """把正文作为邮件发出。subject 为空时用固定主题（纯文本投递）。"""
+    return _smtp_send(text, subject or "抖音成稿", _email_config())
+
+
+def send_email_file(path, subject=None):
+    """把稿件文件作为邮件发出，主题按文件路径组装（日期+午评/收评+博主）。"""
+    cfg = _email_config()
+    with open(path, encoding="utf-8") as f:
+        body = f.read()
+    return _smtp_send(body, subject or email_subject(path), cfg)
+
+
+def find_work_images(doc_path):
+    """找稿件所在作品目录里的图片（image_N.* / cover.* / 常见图片扩展名）。
+
+    采集脚本把图片下在 work_dir 下（见 utils/data_util.py 的 image_N），
+    稿件（午评.md / 表格.md / 复盘文字稿-修正版.md）也落在同一目录。
+    按文件名排序，保证 image_2 排在 image_10 前面的自然顺序用数字排。
+    """
+    import re
+
+    d = os.path.dirname(os.path.abspath(doc_path))
+    if not os.path.isdir(d):
+        return []
+    exts = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+    found = []
+    for name in os.listdir(d):
+        stem, ext = os.path.splitext(name)
+        if ext.lower() not in exts:
+            continue
+        # 只收作品图，不收无关图片（archive 截图等）；采集脚本命名 image_N / cover
+        if not (re.match(r"^image_\d+$", stem) or stem == "cover"):
+            continue
+        p = os.path.join(d, name)
+        if os.path.getsize(p) > 20 * 1024 * 1024:  # 单图 20MB 上限，太大跳过
+            continue
+        found.append(p)
+
+    def key(p):
+        m = re.search(r"image_(\d+)", os.path.basename(p))
+        return (0, int(m.group(1))) if m else (1, os.path.basename(p))
+
+    return sorted(found, key=key)
+
+
+def send_email_with_images(text, images, subject, cfg=None):
+    """发一封正文 + 内嵌图片的邮件（multipart/related）。
+
+    图片以 Content-ID 内嵌，正文末尾追加 <img src="cid:...">，
+    收件人打开邮件即可看到图，无需手动点附件。
+    单封邮件图片总大小上限 25MB，超限的图片跳过并在正文末尾注明。
+    """
+    import smtplib
+    from email.header import Header
+    from email.mime.image import MIMEImage
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    from email.utils import formataddr
+
+    cfg = cfg or _email_config()
+    text = (text or "").strip()
+    images = images or []
+    if not text and not images:
+        return False, "内容为空"
+
+    msg = MIMEMultipart("related")
+    msg["From"] = formataddr((str(Header("DouYin Spider", "utf-8")), cfg["sender"]))
+    msg["To"] = cfg["recipient"]
+    msg["Subject"] = Header(subject, "utf-8")
+
+    cids, skipped, total = [], [], 0
+    MAX_TOTAL = 25 * 1024 * 1024
+    for p in images:
+        if not os.path.exists(p):
+            skipped.append(f"{os.path.basename(p)} 不存在")
+            continue
+        size = os.path.getsize(p)
+        if total + size > MAX_TOTAL:
+            skipped.append(f"{os.path.basename(p)} 超出邮件总大小限制")
+            continue
+        total += size
+        cid = "img%d" % (len(cids) + 1)
+        try:
+            with open(p, "rb") as f:
+                img = MIMEImage(f.read())
+            img.add_header("Content-ID", f"<{cid}>")
+            img.add_header("Content-Disposition", "inline",
+                           filename=os.path.basename(p))
+            msg.attach(img)
+            cids.append(cid)
+        except Exception as e:  # noqa: BLE001
+            skipped.append(f"{os.path.basename(p)}: {type(e).__name__}: {e}")
+
+    # 正文：原文（纯文本转 HTML 段落）+ 内嵌图片标签
+    import html
+
+    body_html = "<br>".join(html.escape(line) for line in text.splitlines())
+    for cid in cids:
+        body_html += f'<br><img src="cid:{cid}" style="max-width:100%;">'
+    if skipped:
+        body_html += "<br><p style='color:gray;'>（图片未附：" + html.escape("；".join(skipped)) + "）</p>"
+    msg.attach(MIMEText(body_html, "html", "utf-8"))
+
+    host, port = cfg["smtp_host"], int(cfg["smtp_port"])
+    try:
+        if cfg.get("smtp_ssl", True):
+            server = smtplib.SMTP_SSL(host, port, timeout=60)
+        else:
+            server = smtplib.SMTP(host, port, timeout=60)
+            server.starttls()
+        with server:
+            server.login(cfg["sender"], cfg["auth_code"])
+            server.sendmail(cfg["sender"], [cfg["recipient"]], msg.as_string())
+        return True, f"ok（内嵌图片 {len(cids)} 张）"
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+
+
+def send_email_file_with_images(path, images=None, subject=None):
+    """发稿件正文 + 图片：未显式给 images 时自动找稿件同目录的作品图。"""
+    cfg = _email_config()
+    with open(path, encoding="utf-8") as f:
+        body = f.read()
+    imgs = images if images is not None else find_work_images(path)
+    return send_email_with_images(body, imgs, subject or email_subject(path), cfg)
 
 
 # ---------------------------------------------------------------- 企业微信
