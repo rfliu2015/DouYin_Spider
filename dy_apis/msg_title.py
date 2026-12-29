@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 SYSTEM_PROMPT = """你是中文财经群消息的小标题生成器。
 给每条消息起一个能概括核心内容的短标题，用于扫读时一眼看出这段讲什么。
@@ -108,6 +109,8 @@ def summarize_titles(texts, timeout=120):
             json=payload, timeout=timeout,
         )
         if resp.status_code != 200:
+            print(f"[msg_title] LLM HTTP {resp.status_code}，本次回退时间格式标题",
+                  file=sys.stderr)
             return {}
         msg = resp.json()["choices"][0]["message"]
         # 推理模型把思考链放 reasoning_content，只读 content
@@ -120,5 +123,7 @@ def summarize_titles(texts, timeout=120):
             if isinstance(i, int) and 0 <= i < len(texts) and title:
                 out[i] = title[:24]
         return out
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        print(f"[msg_title] LLM 异常 {type(e).__name__}: {e}，本次回退时间格式标题",
+              file=sys.stderr)
         return {}

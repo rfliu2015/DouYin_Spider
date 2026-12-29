@@ -64,3 +64,19 @@ def test_summarize_titles_posts_to_magpie(monkeypatch):
     assert calls["url"] == "http://127.0.0.1:3425/v1/chat/completions"
     assert calls["auth"] == "Bearer mg-key"
     assert calls["model"] == "workbuddy/deepseek-v4.1-flash"
+
+
+
+def test_summarize_titles_logs_stderr_on_failure(monkeypatch, capsys):
+    _clear(monkeypatch)
+    monkeypatch.setenv("MAGPIE_API_KEY", "mg-key")
+
+    class Resp:
+        status_code = 503
+        def json(self):
+            return {}
+
+    import requests
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Resp())
+    assert msg_title.summarize_titles(["测试消息"]) == {}
+    assert "HTTP 503" in capsys.readouterr().err
