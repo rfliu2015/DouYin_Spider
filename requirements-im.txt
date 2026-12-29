@@ -1,0 +1,16 @@
+# 群聊采集与推送（服务端精简依赖）：不含离线视频转写 faster-whisper / av
+pillow
+pillow-heif
+python-dotenv
+requests
+lxml
+cryptography
+ecdsa
+curl_cffi
+loguru
+qrcode
+opencv-python-headless
+protobuf>=5.27
+# blackboxprotobuf 声明 protobuf==3.10 与实际运行不兼容，安装时用 --no-deps 跳过其钉版：
+#   .venv/bin/python -m pip install -r requirements-im.txt
+#   .venv/bin/python -m pip install --no-deps blackboxprotobuf==1.0.1
