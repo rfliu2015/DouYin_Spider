@@ -11,6 +11,7 @@ opencv-python-headless
 # faster-whisper 只声明 av>=11 无上限，不钉版本会装到 19.x 直接坏掉。
 av==16.1.0
 pillow
+pillow-heif
 python-dotenv
 qrcode
 requests

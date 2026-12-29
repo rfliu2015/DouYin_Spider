@@ -2,9 +2,10 @@
 # coding=utf-8
 """用 LLM 给群消息批量提炼内容小标题。
 
-服务商固定用 Ark（火山方舟，ARK_* 环境变量），OpenAI 兼容的
-chat/completions，和 utils/topic_classifier.py 同一套配置，但不用
-LongCat——用户指定直接用 Ark。
+服务商优先用 Magpie 网关（配置 ``MAGPIE_API_KEY`` 或 ``MAGPIE_GATEWAY_KEY`` 时启用），
+未配置 Magpie Key 时回退火山方舟 Ark（``ARK_*``）。两者都是 OpenAI 兼容的
+chat/completions。Magpie 未显式指定地址/模型时默认本机网关
+``http://127.0.0.1:3425/v1`` 和 ``workbuddy/deepseek-v4.1-flash``。
 
 失败一律返回空 {}：调用方走"时间格式"兜底，绝不阻断推送。
 """
@@ -27,20 +28,40 @@ SYSTEM_PROMPT = """你是中文财经群消息的小标题生成器。
 序号必须覆盖输入的每一条，不能多不能少。"""
 
 
-def _ark_config():
-    """Ark 服务商配置：base_url, model, api_key。
+def _llm_config():
+    """当前生效的服务商配置：(name, base_url, model, api_key)。
 
-    环境变量没加载时自动读项目根目录的 .env，保证任何调用方都能直接用。
+    Magpie 优先：有 MAGPIE_API_KEY（或 MAGPIE_GATEWAY_KEY）即用 Magpie；
+    否则回退 Ark。环境变量未加载时自动读项目根目录的 .env（不覆盖已有环境变量）。
     """
-    if not (os.getenv("ARK_API_KEY") or "").strip():
-        try:
-            from dotenv import load_dotenv
-            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            load_dotenv(os.path.join(root, ".env"))
-        except Exception:  # noqa: BLE001
-            pass
-    return (os.getenv("ARK_BASE_URL"), os.getenv("ARK_MODEL"),
-            os.getenv("ARK_API_KEY"))
+    try:
+        from dotenv import load_dotenv
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        load_dotenv(os.path.join(root, ".env"), override=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+    magpie_key = (os.getenv("MAGPIE_API_KEY")
+                  or os.getenv("MAGPIE_GATEWAY_KEY") or "").strip()
+    if magpie_key:
+        return (
+            "Magpie",
+            (os.getenv("MAGPIE_BASE_URL") or "http://127.0.0.1:3425/v1").strip(),
+            (os.getenv("MAGPIE_MODEL") or "workbuddy/deepseek-v4.1-flash").strip(),
+            magpie_key,
+        )
+    return (
+        "Ark",
+        os.getenv("ARK_BASE_URL"),
+        os.getenv("ARK_MODEL"),
+        os.getenv("ARK_API_KEY"),
+    )
+
+
+def _ark_config():
+    """兼容旧调用的别名，返回 (base_url, model, api_key)。"""
+    _, base_url, model, api_key = _llm_config()
+    return base_url, model, api_key
 
 
 def _extract_json(text):
@@ -59,12 +80,12 @@ def _extract_json(text):
 def summarize_titles(texts, timeout=120):
     """给一批文本起标题，返回 ``{序号(i): 标题}``。
 
-    只走 Ark；失败返回 {}，调用方走时间格式兜底、不阻断推送。
+    Magpie 优先、Ark 兜底；失败返回 {}，调用方走时间格式兜底、不阻断推送。
     """
     texts = [t for t in (texts or []) if t]
     if not texts:
         return {}
-    base_url, model, api_key = _ark_config()
+    _, base_url, model, api_key = _llm_config()
     if not (base_url and model and api_key):
         return {}
     payload = {
